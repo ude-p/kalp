@@ -2,10 +2,12 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/fluxcd/pkg/apis/meta"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -18,7 +20,10 @@ import (
 	"github.com/ude-p/kalp/internal/artifact"
 )
 
-const fluxInterval = time.Minute
+const (
+	fluxInterval   = time.Minute
+	conditionReady = "Ready"
+)
 
 type ApplicationReconciler struct {
 	client.Client
@@ -31,45 +36,63 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	changed := false
-	for _, repo := range app.Spec.Repositories {
-		gitRepo := &sourcev1.GitRepository{}
-		gitRepo.Name = repo.Name
-		gitRepo.Namespace = app.Namespace
-		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, gitRepo, func() error {
-			gitRepo.Spec.URL = repo.URL
-			gitRepo.Spec.Reference = &sourcev1.GitRepositoryRef{Branch: repo.Branch}
-			gitRepo.Spec.Interval = metav1.Duration{Duration: fluxInterval}
-			return ctrl.SetControllerReference(app, gitRepo, r.Scheme)
-		}); err != nil {
-			return ctrl.Result{}, err
-		}
-
-		art, ok := readyArtifact(gitRepo)
-		if !ok {
-			klog.InfoS("waiting for artifact", "gitRepository", gitRepo.Name)
-			continue
-		}
-		if app.Status.ProcessedRevisions[repo.Name] == art.Revision {
-			continue
-		}
-
-		files, err := art.Fetch(ctx)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-
-		klog.InfoS("fetched artifact", "gitRepository", repo.Name, "revision", art.Revision, "files", len(files))
-		app.Status.ProcessedRevisions[repo.Name] = art.Revision
-		changed = true
+	name, err := repositoryName(app.Spec.Repository.URL, app.Spec.Repository.Branch)
+	if err != nil {
+		return r.fail(ctx, app, "InvalidRepositoryURL", err)
 	}
 
-	if changed {
-		if err := r.Status().Update(ctx, app); err != nil {
-			return ctrl.Result{}, err
+	gitRepo := &sourcev1.GitRepository{}
+	gitRepo.Name = name
+	gitRepo.Namespace = app.Namespace
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, gitRepo, func() error {
+		gitRepo.Spec.URL = app.Spec.Repository.URL
+		gitRepo.Spec.Reference = &sourcev1.GitRepositoryRef{Branch: app.Spec.Repository.Branch}
+		gitRepo.Spec.Interval = metav1.Duration{Duration: fluxInterval}
+		return ctrl.SetControllerReference(app, gitRepo, r.Scheme)
+	}); err != nil {
+		var owned *controllerutil.AlreadyOwnedError
+		if apierrors.IsAlreadyExists(err) || errors.As(err, &owned) {
+			return r.fail(ctx, app, "DuplicateRepository", err)
 		}
+		return ctrl.Result{}, err
 	}
 
+	art, ok := readyArtifact(gitRepo)
+	if !ok {
+		klog.InfoS("waiting for artifact", "gitRepository", gitRepo.Name)
+		return ctrl.Result{}, nil
+	}
+	if app.Status.ProcessedRevision == art.Revision {
+		return ctrl.Result{}, nil
+	}
+
+	files, err := art.Fetch(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	klog.InfoS("fetched artifact", "gitRepository", gitRepo.Name, "revision", art.Revision, "files", len(files))
+	app.Status.ProcessedRevision = art.Revision
+	if err := r.Status().Update(ctx, app); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	return ctrl.Result{}, nil
+}
+
+// fail records a configuration problem in status and stops reconciling, so
+// controller-runtime does not retry an input that cannot become valid on its own.
+func (r *ApplicationReconciler) fail(ctx context.Context, app *v1alpha1.Application, reason string, cause error) (ctrl.Result, error) {
+	apimeta.SetStatusCondition(&app.Status.Conditions, metav1.Condition{
+		Type:               conditionReady,
+		Status:             metav1.ConditionFalse,
+		Reason:             reason,
+		Message:            cause.Error(),
+		ObservedGeneration: app.Generation,
+	})
+	if err := r.Status().Update(ctx, app); err != nil {
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, nil
 }
 

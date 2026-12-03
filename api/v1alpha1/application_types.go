@@ -22,17 +22,20 @@ type Application struct {
 }
 
 type ApplicationSpec struct {
-	Repositories []Repository `json:"repositories"`
-	Registry     string       `json:"registry"`
+	Repository Repository `json:"repository"`
+	Registry   string     `json:"registry"`
 }
 
 type ApplicationStatus struct {
-	ReadyReplicas      int32             `json:"readyReplicas,omitempty"`
-	ProcessedRevisions map[string]string `json:"processedRevisions,omitempty"`
+	ReadyReplicas     int32  `json:"readyReplicas,omitempty"`
+	ProcessedRevision string `json:"processedRevision,omitempty"`
+
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 type Repository struct {
-	Name   string `json:"name"`
 	URL    string `json:"url"`
 	Branch string `json:"branch"`
 }
