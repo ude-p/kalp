@@ -39,21 +39,31 @@ spec:
             properties:
               registry:
                 type: string
-              repository:
-                properties:
-                  branch:
-                    type: string
-                  url:
-                    type: string
-                required:
-                - url
-                type: object
+              repositories:
+                items:
+                  properties:
+                    branch:
+                      type: string
+                    name:
+                      type: string
+                    url:
+                      type: string
+                  required:
+                  - branch
+                  - name
+                  - url
+                  type: object
+                type: array
             required:
             - registry
-            - repository
+            - repositories
             type: object
           status:
             properties:
+              processedRevisions:
+                additionalProperties:
+                  type: string
+                type: object
               readyReplicas:
                 format: int32
                 type: integer
@@ -61,3 +71,5 @@ spec:
         type: object
     served: true
     storage: true
+    subresources:
+      status: {}

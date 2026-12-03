@@ -1,0 +1,95 @@
+package controller
+
+import (
+	"context"
+	"time"
+
+	"github.com/fluxcd/pkg/apis/meta"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/klog/v2"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	"github.com/ude-p/kalp/api/v1alpha1"
+	"github.com/ude-p/kalp/internal/artifact"
+)
+
+const fluxInterval = time.Minute
+
+type ApplicationReconciler struct {
+	client.Client
+	Scheme *runtime.Scheme
+}
+
+func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	app := &v1alpha1.Application{}
+	if err := r.Get(ctx, req.NamespacedName, app); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+
+	changed := false
+	for _, repo := range app.Spec.Repositories {
+		gitRepo := &sourcev1.GitRepository{}
+		gitRepo.Name = repo.Name
+		gitRepo.Namespace = app.Namespace
+		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, gitRepo, func() error {
+			gitRepo.Spec.URL = repo.URL
+			gitRepo.Spec.Reference = &sourcev1.GitRepositoryRef{Branch: repo.Branch}
+			gitRepo.Spec.Interval = metav1.Duration{Duration: fluxInterval}
+			return ctrl.SetControllerReference(app, gitRepo, r.Scheme)
+		}); err != nil {
+			return ctrl.Result{}, err
+		}
+
+		art, ok := readyArtifact(gitRepo)
+		if !ok {
+			klog.InfoS("waiting for artifact", "gitRepository", gitRepo.Name)
+			continue
+		}
+		if app.Status.ProcessedRevisions[repo.Name] == art.Revision {
+			continue
+		}
+
+		files, err := art.Fetch(ctx)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+
+		klog.InfoS("fetched artifact", "gitRepository", repo.Name, "revision", art.Revision, "files", len(files))
+		app.Status.ProcessedRevisions[repo.Name] = art.Revision
+		changed = true
+	}
+
+	if changed {
+		if err := r.Status().Update(ctx, app); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	return ctrl.Result{}, nil
+}
+
+func readyArtifact(gitRepo *sourcev1.GitRepository) (artifact.Artifact, bool) {
+	if gitRepo.Status.ObservedGeneration != gitRepo.Generation || gitRepo.Status.Artifact == nil {
+		return artifact.Artifact{}, false
+	}
+	if !apimeta.IsStatusConditionTrue(gitRepo.Status.Conditions, meta.ReadyCondition) {
+		return artifact.Artifact{}, false
+	}
+	return artifact.Artifact{
+		URL:      gitRepo.Status.Artifact.URL,
+		Digest:   gitRepo.Status.Artifact.Digest,
+		Revision: gitRepo.Status.Artifact.Revision,
+	}, true
+}
+
+func (r *ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&v1alpha1.Application{}).
+		Owns(&sourcev1.GitRepository{}).
+		Complete(r)
+}

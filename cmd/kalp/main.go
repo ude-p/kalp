@@ -1,18 +1,19 @@
 package main
 
 import (
-	"context"
 	"os"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	"k8s.io/client-go/kubernetes"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/klog/v2"
+	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/ude-p/kalp/api/v1alpha1"
+	"github.com/ude-p/kalp/internal/controller"
 )
 
 func main() {
@@ -32,19 +33,26 @@ func main() {
 	}
 
 	scheme := runtime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
+	utilruntime.Must(sourcev1.AddToScheme(scheme))
 
-	clientset, err := kubernetes.NewForConfig(config)
+	mgr, err := ctrl.NewManager(config, ctrl.Options{Scheme: scheme})
 	if err != nil {
-		klog.ErrorS(err, "create clientset")
+		klog.ErrorS(err, "create manager")
 		return
 	}
 
-	pods, err := clientset.CoreV1().Pods("default").List(context.TODO(), metav1.ListOptions{})
-	if err != nil {
-		klog.ErrorS(err, "list pods", "namespace", "default")
+	if err := (&controller.ApplicationReconciler{
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+	}).SetupWithManager(mgr); err != nil {
+		klog.ErrorS(err, "setup controller")
 		return
 	}
 
-	klog.InfoS("listed pods", "namespace", "default", "count", len(pods.Items))
+	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+		klog.ErrorS(err, "run manager")
+		return
+	}
 }

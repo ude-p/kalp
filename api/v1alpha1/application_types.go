@@ -12,6 +12,7 @@ type ApplicationList struct {
 }
 
 // +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
 type Application struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -21,15 +22,17 @@ type Application struct {
 }
 
 type ApplicationSpec struct {
-	Repository Repository `json:"repository"`
-	Registry   string     `json:"registry"`
+	Repositories []Repository `json:"repositories"`
+	Registry     string       `json:"registry"`
 }
 
 type ApplicationStatus struct {
-	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
+	ReadyReplicas      int32             `json:"readyReplicas,omitempty"`
+	ProcessedRevisions map[string]string `json:"processedRevisions,omitempty"`
 }
 
 type Repository struct {
+	Name   string `json:"name"`
 	URL    string `json:"url"`
-	Branch string `json:"branch,omitempty"`
+	Branch string `json:"branch"`
 }
