@@ -22,8 +22,9 @@ type Application struct {
 }
 
 type ApplicationSpec struct {
-	Repository Repository `json:"repository"`
-	Registry   string     `json:"registry"`
+	Repository  Repository `json:"repository"`
+	Registry    string     `json:"registry"`
+	Environment string     `json:"environment,omitempty"`
 }
 
 type ApplicationStatus struct {

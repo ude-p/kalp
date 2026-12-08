@@ -1,0 +1,118 @@
+// Package model holds the application model read from a repository's .kalp
+// directory, before it is translated into Kubernetes objects.
+package model
+
+import "maps"
+
+// App is the content of one .kalp file.
+type App struct {
+	Workload  map[string]Workload    `yaml:"workload"`
+	Volume    map[string]string      `yaml:"volume,omitempty"`
+	Config    map[string]Config      `yaml:"config,omitempty"`
+	Overrides map[string]Environment `yaml:"overrides,omitempty"`
+}
+
+// Bundle is the content of a repository's .kalp directory.
+type Bundle struct {
+	App       *App
+	Secrets   SecretGroups
+	Manifests map[string][]byte
+}
+
+// Workload is one deployable part of the application.
+type Workload struct {
+	Type     *WorkloadType     `yaml:"type,omitempty"`
+	Image    *string           `yaml:"image,omitempty"`
+	Replicas *int              `yaml:"replicas,omitempty"`
+	CPU      *string           `yaml:"cpu,omitempty"`
+	Memory   *string           `yaml:"memory,omitempty"`
+	Ports    []int             `yaml:"ports,omitempty"`
+	Env      map[string]string `yaml:"env,omitempty"`
+	Command  []string          `yaml:"command,omitempty"`
+	Args     []string          `yaml:"args,omitempty"`
+	Mounts   map[string]string `yaml:"mounts,omitempty"`
+	Secrets  []string          `yaml:"secrets,omitempty"`
+	Routes   []Route           `yaml:"routes,omitempty"`
+}
+
+func (w Workload) replicaCount() int {
+	if w.Replicas == nil {
+		return DefaultReplicas
+	}
+	return *w.Replicas
+}
+
+// WorkloadType is the Kubernetes object a workload runs as.
+type WorkloadType string
+
+const (
+	DeploymentWorkload  WorkloadType = "deployment"
+	StatefulSetWorkload WorkloadType = "stateful"
+	JobWorkload         WorkloadType = "job"
+)
+
+// Environment is the part of an App an override replaces.
+type Environment struct {
+	Workload map[string]Workload `yaml:"workload,omitempty"`
+	Volume   map[string]string   `yaml:"volume,omitempty"`
+	Config   map[string]Config   `yaml:"config,omitempty"`
+}
+
+func mergeWorkload(base, override Workload) Workload {
+	merged := base
+
+	if override.Type != nil {
+		merged.Type = override.Type
+	}
+	if override.Image != nil {
+		merged.Image = override.Image
+	}
+	if override.Replicas != nil {
+		merged.Replicas = override.Replicas
+	}
+	if override.CPU != nil {
+		merged.CPU = override.CPU
+	}
+	if override.Memory != nil {
+		merged.Memory = override.Memory
+	}
+	if override.Ports != nil {
+		merged.Ports = override.Ports
+	}
+	if override.Env != nil {
+		merged.Env = mergeStringMap(base.Env, override.Env)
+	}
+	if override.Command != nil {
+		merged.Command = override.Command
+	}
+	if override.Args != nil {
+		merged.Args = override.Args
+	}
+	if override.Mounts != nil {
+		merged.Mounts = mergeStringMap(base.Mounts, override.Mounts)
+	}
+	if override.Secrets != nil {
+		merged.Secrets = override.Secrets
+	}
+	if override.Routes != nil {
+		merged.Routes = override.Routes
+	}
+
+	return merged
+}
+
+func mergeStringMap(base, override map[string]string) map[string]string {
+	merged := make(map[string]string, len(base)+len(override))
+	maps.Copy(merged, base)
+	maps.Copy(merged, override)
+	return merged
+}
+
+// Config is a set of values rendered into a ConfigMap.
+type Config map[string]string
+
+// Route is an incoming host and port for a workload.
+type Route struct {
+	Host string `yaml:"host"`
+	Port int    `yaml:"port"`
+}

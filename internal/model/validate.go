@@ -1,0 +1,211 @@
+package model
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Defaults for omitted workload fields.
+const (
+	DefaultWorkloadType = DeploymentWorkload
+	DefaultReplicas     = 1
+)
+
+// Validate checks the application, overrides, secrets, and manifests.
+func (b *Bundle) Validate(environment string) error {
+	errs := b.validateApp()
+	errs = append(errs, b.validateOverrides()...)
+	errs = append(errs, b.validateManifests(environment)...)
+
+	return errors.Join(errs...)
+}
+
+func (b *Bundle) validateApp() []error {
+	var errs []error
+
+	if len(b.App.Workload) == 0 {
+		errs = append(errs, errors.New("workload: at least one workload is required"))
+	}
+
+	names := make([]string, 0, len(b.App.Workload))
+	for name := range b.App.Workload {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	for _, name := range names {
+		errs = append(errs, b.validateWorkload(name, b.App.Workload[name], b.App.Volume)...)
+	}
+
+	return errs
+}
+
+func (b *Bundle) validateOverrides() []error {
+	var errs []error
+
+	names := make([]string, 0, len(b.App.Overrides))
+	for name := range b.App.Overrides {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	for _, environment := range names {
+		override := b.App.Overrides[environment]
+		volumes := b.App.Volume
+		if override.Volume != nil {
+			volumes = mergeStringMap(b.App.Volume, override.Volume)
+		}
+
+		workloadNames := make([]string, 0, len(override.Workload))
+		for name := range override.Workload {
+			workloadNames = append(workloadNames, name)
+		}
+		slices.Sort(workloadNames)
+
+		for _, name := range workloadNames {
+			workload := override.Workload[name]
+			if base, ok := b.App.Workload[name]; ok {
+				workload = mergeWorkload(base, workload)
+			}
+
+			for _, err := range b.validateWorkload(name, workload, volumes) {
+				errs = append(errs, fmt.Errorf("override %q: %w", environment, err))
+			}
+		}
+	}
+
+	return errs
+}
+
+func (b *Bundle) validateWorkload(name string, workload Workload, volumes map[string]string) []error {
+	var errs []error
+
+	if workload.Image == nil || *workload.Image == "" {
+		errs = append(errs, fmt.Errorf("workload %q: image is required", name))
+	}
+
+	workloadType := DefaultWorkloadType
+	if workload.Type != nil && *workload.Type != "" {
+		workloadType = *workload.Type
+	}
+
+	switch workloadType {
+	case DeploymentWorkload, StatefulSetWorkload, JobWorkload:
+	default:
+		errs = append(errs, fmt.Errorf("workload %q: unknown type %q, expected deployment, stateful or job", name, workloadType))
+	}
+
+	if workload.replicaCount() < 0 {
+		errs = append(errs, fmt.Errorf("workload %q: replicas must not be negative", name))
+	}
+
+	for _, port := range workload.Ports {
+		if port < 1 || port > 65535 {
+			errs = append(errs, fmt.Errorf("workload %q: port %d is outside 1-65535", name, port))
+		}
+	}
+
+	for _, route := range workload.Routes {
+		if route.Host == "" {
+			errs = append(errs, fmt.Errorf("workload %q: route host is required", name))
+		}
+		if route.Port < 1 || route.Port > 65535 {
+			errs = append(errs, fmt.Errorf("workload %q: route port %d is outside 1-65535", name, route.Port))
+		}
+	}
+
+	for _, secret := range workload.Secrets {
+		if _, ok := b.Secrets[secret]; !ok {
+			errs = append(errs, fmt.Errorf("workload %q: secret %q is not defined in %s", name, secret, secretsFile))
+		}
+	}
+
+	for volume := range workload.Mounts {
+		if _, ok := volumes[volume]; !ok {
+			errs = append(errs, fmt.Errorf("workload %q: mount %q is not defined in volume", name, volume))
+		}
+	}
+
+	return errs
+}
+
+func (b *Bundle) validateManifests(environment string) []error {
+	var errs []error
+
+	names := make([]string, 0, len(b.Manifests))
+	for name := range b.Manifests {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	for _, name := range names {
+		decoder := yaml.NewDecoder(bytes.NewReader(b.Manifests[name]))
+
+		for {
+			var document yaml.Node
+			err := decoder.Decode(&document)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				errs = append(errs, fmt.Errorf("manifests/%s: %v", name, err))
+				break
+			}
+
+			node := &document
+			if node.Kind == yaml.DocumentNode {
+				if len(node.Content) == 0 {
+					continue
+				}
+				node = node.Content[0]
+			}
+			if node.Kind == 0 || (node.Kind == yaml.ScalarNode && node.Tag == "!!null") {
+				continue
+			}
+			if node.Kind != yaml.MappingNode {
+				errs = append(errs, fmt.Errorf("manifests/%s: document is not an object", name))
+				continue
+			}
+
+			var metadata *yaml.Node
+			for i := 0; i+1 < len(node.Content); i += 2 {
+				if node.Content[i].Value == "metadata" {
+					metadata = node.Content[i+1]
+					break
+				}
+			}
+			if metadata == nil || metadata.Kind == 0 || (metadata.Kind == yaml.ScalarNode && metadata.Tag == "!!null") {
+				continue
+			}
+			if metadata.Kind != yaml.MappingNode {
+				errs = append(errs, fmt.Errorf("manifests/%s: metadata is not an object", name))
+				continue
+			}
+
+			var namespace *yaml.Node
+			for i := 0; i+1 < len(metadata.Content); i += 2 {
+				if metadata.Content[i].Value == "namespace" {
+					namespace = metadata.Content[i+1]
+					break
+				}
+			}
+			if namespace == nil || namespace.Kind == 0 || (namespace.Kind == yaml.ScalarNode && namespace.Tag == "!!null") {
+				continue
+			}
+			if namespace.Kind != yaml.ScalarNode {
+				errs = append(errs, fmt.Errorf("manifests/%s: metadata.namespace is not a string", name))
+				continue
+			}
+			if namespace.Value != environment {
+				errs = append(errs, fmt.Errorf("manifests/%s: namespace %q does not match environment %q", name, namespace.Value, environment))
+			}
+		}
+	}
+
+	return errs
+}
