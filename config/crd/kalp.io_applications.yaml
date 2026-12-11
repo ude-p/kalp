@@ -57,6 +57,8 @@ spec:
             type: object
           status:
             properties:
+              buildHash:
+                type: string
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -116,6 +118,8 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              configHash:
+                type: string
               processedRevision:
                 type: string
               readyReplicas:

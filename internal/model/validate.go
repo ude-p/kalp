@@ -31,6 +31,7 @@ func (b *Bundle) validateApp() []error {
 	if len(b.App.Workload) == 0 {
 		errs = append(errs, errors.New("workload: at least one workload is required"))
 	}
+	errs = append(errs, b.validateVolumes(b.App.Volume)...)
 
 	names := make([]string, 0, len(b.App.Workload))
 	for name := range b.App.Workload {
@@ -39,7 +40,7 @@ func (b *Bundle) validateApp() []error {
 	slices.Sort(names)
 
 	for _, name := range names {
-		errs = append(errs, b.validateWorkload(name, b.App.Workload[name], b.App.Volume)...)
+		errs = append(errs, b.validateWorkload(name, b.App.Workload[name], b.App.Volume, b.App.Config)...)
 	}
 
 	return errs
@@ -56,9 +57,17 @@ func (b *Bundle) validateOverrides() []error {
 
 	for _, environment := range names {
 		override := b.App.Overrides[environment]
+		for _, err := range b.validateVolumes(override.Volume) {
+			errs = append(errs, fmt.Errorf("override %q: %w", environment, err))
+		}
+
 		volumes := b.App.Volume
 		if override.Volume != nil {
 			volumes = mergeStringMap(b.App.Volume, override.Volume)
+		}
+		configs := b.App.Config
+		if override.Config != nil {
+			configs = mergeConfig(b.App.Config, override.Config)
 		}
 
 		workloadNames := make([]string, 0, len(override.Workload))
@@ -73,7 +82,7 @@ func (b *Bundle) validateOverrides() []error {
 				workload = mergeWorkload(base, workload)
 			}
 
-			for _, err := range b.validateWorkload(name, workload, volumes) {
+			for _, err := range b.validateWorkload(name, workload, volumes, configs) {
 				errs = append(errs, fmt.Errorf("override %q: %w", environment, err))
 			}
 		}
@@ -82,7 +91,7 @@ func (b *Bundle) validateOverrides() []error {
 	return errs
 }
 
-func (b *Bundle) validateWorkload(name string, workload Workload, volumes map[string]string) []error {
+func (b *Bundle) validateWorkload(name string, workload Workload, volumes map[string]string, configs map[string]Config) []error {
 	var errs []error
 
 	if workload.Image == nil || *workload.Image == "" {
@@ -125,9 +134,37 @@ func (b *Bundle) validateWorkload(name string, workload Workload, volumes map[st
 		}
 	}
 
+	for _, config := range workload.Config {
+		if _, ok := configs[config]; !ok {
+			errs = append(errs, fmt.Errorf("workload %q: config %q is not defined", name, config))
+		}
+	}
+
 	for volume := range workload.Mounts {
 		if _, ok := volumes[volume]; !ok {
 			errs = append(errs, fmt.Errorf("workload %q: mount %q is not defined in volume", name, volume))
+		}
+	}
+
+	return errs
+}
+
+func (b *Bundle) validateVolumes(volumes map[string]string) []error {
+	var errs []error
+
+	names := make([]string, 0, len(volumes))
+	for name := range volumes {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	for _, name := range names {
+		if name == "" {
+			errs = append(errs, errors.New("volume name must not be empty"))
+			continue
+		}
+		if volumes[name] == "" {
+			errs = append(errs, fmt.Errorf("volume %q: value is required", name))
 		}
 	}
 

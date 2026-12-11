@@ -28,6 +28,7 @@ type Workload struct {
 	Memory   *string           `yaml:"memory,omitempty"`
 	Ports    []int             `yaml:"ports,omitempty"`
 	Env      map[string]string `yaml:"env,omitempty"`
+	Config   []string          `yaml:"config,omitempty"`
 	Command  []string          `yaml:"command,omitempty"`
 	Args     []string          `yaml:"args,omitempty"`
 	Mounts   map[string]string `yaml:"mounts,omitempty"`
@@ -82,6 +83,9 @@ func mergeWorkload(base, override Workload) Workload {
 	if override.Env != nil {
 		merged.Env = mergeStringMap(base.Env, override.Env)
 	}
+	if override.Config != nil {
+		merged.Config = override.Config
+	}
 	if override.Command != nil {
 		merged.Command = override.Command
 	}
@@ -105,6 +109,19 @@ func mergeStringMap(base, override map[string]string) map[string]string {
 	merged := make(map[string]string, len(base)+len(override))
 	maps.Copy(merged, base)
 	maps.Copy(merged, override)
+	return merged
+}
+
+func mergeConfig(base, override map[string]Config) map[string]Config {
+	merged := make(map[string]Config, len(base)+len(override))
+	maps.Copy(merged, base)
+	for name, config := range override {
+		if baseConfig, ok := merged[name]; ok {
+			merged[name] = mergeStringMap(baseConfig, config)
+		} else {
+			merged[name] = config
+		}
+	}
 	return merged
 }
 
