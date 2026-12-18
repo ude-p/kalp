@@ -21,9 +21,8 @@ import (
 )
 
 const (
-	kalpDir        = ".kalp/"
-	maxSize        = 64 << 20
-	builderVersion = "v1"
+	kalpDir = ".kalp/"
+	maxSize = 64 << 20
 )
 
 var artifactClient = &http.Client{Timeout: 5 * time.Minute}
@@ -35,12 +34,12 @@ type Artifact struct {
 	Revision string
 }
 
-// Source holds the application files and the hashes of one artifact.
+// Source holds the configuration files and hashes of one artifact.
 type Source struct {
-	Files      map[string][]byte
-	Dockerfile []byte
-	ConfigHash string
-	BuildHash  string
+	ConfigFiles   map[string][]byte
+	ConfigHash    string
+	BuildHash     string
+	HasDockerfile bool
 }
 
 type fileHash struct {
@@ -50,29 +49,9 @@ type fileHash struct {
 
 // Fetch downloads and verifies the artifact, then hashes every regular file.
 func (a Artifact) Fetch(ctx context.Context) (Source, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
+	body, err := a.Download(ctx)
 	if err != nil {
-		return Source{}, fmt.Errorf("build artifact request: %w", err)
-	}
-
-	resp, err := artifactClient.Do(req)
-	if err != nil {
-		return Source{}, fmt.Errorf("fetch artifact: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return Source{}, fmt.Errorf("fetch artifact: %s", resp.Status)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSize))
-	if err != nil {
-		return Source{}, fmt.Errorf("read artifact: %w", err)
-	}
-
-	sum := sha256.Sum256(body)
-	if hex.EncodeToString(sum[:]) != strings.TrimPrefix(a.Digest, "sha256:") {
-		return Source{}, errors.New("artifact digest mismatch")
+		return Source{}, err
 	}
 
 	reader, err := gzip.NewReader(bytes.NewReader(body))
@@ -81,14 +60,14 @@ func (a Artifact) Fetch(ctx context.Context) (Source, error) {
 	}
 	defer reader.Close()
 
-	source := Source{Files: map[string][]byte{}}
+	source := Source{ConfigFiles: map[string][]byte{}}
 	var configEntries, buildEntries []fileHash
 	tarReader := tar.NewReader(reader)
 	for {
 		header, err := tarReader.Next()
 		if errors.Is(err, io.EOF) {
 			source.ConfigHash = hashEntries(configEntries)
-			source.BuildHash = hashBuildEntries(buildEntries)
+			source.BuildHash = hashEntries(buildEntries)
 			return source, nil
 		}
 		if err != nil {
@@ -101,11 +80,24 @@ func (a Artifact) Fetch(ctx context.Context) (Source, error) {
 		}
 
 		configFile := strings.HasPrefix(name, kalpDir)
-		dockerfile := name == "Dockerfile"
+		if name == "Dockerfile" {
+			source.HasDockerfile = true
+		}
 
-		data, sum, err := digestEntry(tarReader, configFile || dockerfile)
-		if err != nil {
-			return Source{}, fmt.Errorf("read artifact entry %q: %w", name, err)
+		var data []byte
+		var sum [sha256.Size]byte
+		if configFile {
+			data, err = io.ReadAll(tarReader)
+			if err != nil {
+				return Source{}, fmt.Errorf("read artifact entry %q: %w", name, err)
+			}
+			sum = sha256.Sum256(data)
+		} else {
+			h := sha256.New()
+			if _, err := io.Copy(h, tarReader); err != nil {
+				return Source{}, fmt.Errorf("read artifact entry %q: %w", name, err)
+			}
+			copy(sum[:], h.Sum(nil))
 		}
 
 		if configFile {
@@ -114,31 +106,42 @@ func (a Artifact) Fetch(ctx context.Context) (Source, error) {
 				continue
 			}
 			configEntries = append(configEntries, fileHash{path: path, sum: sum})
-			source.Files[path] = data
+			source.ConfigFiles[path] = data
 			continue
 		}
 
 		buildEntries = append(buildEntries, fileHash{path: name, sum: sum})
-		if dockerfile {
-			source.Dockerfile = data
-		}
 	}
 }
 
-func digestEntry(reader io.Reader, keep bool) ([]byte, [sha256.Size]byte, error) {
-	if keep {
-		data, err := io.ReadAll(reader)
-		return data, sha256.Sum256(data), err
+// Download retrieves and verifies the compressed artifact.
+func (a Artifact) Download(ctx context.Context) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build artifact request: %w", err)
 	}
 
-	h := sha256.New()
-	if _, err := io.Copy(h, reader); err != nil {
-		return nil, [sha256.Size]byte{}, err
+	resp, err := artifactClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch artifact: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch artifact: %s", resp.Status)
 	}
 
-	var sum [sha256.Size]byte
-	copy(sum[:], h.Sum(nil))
-	return nil, sum, nil
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSize))
+	if err != nil {
+		return nil, fmt.Errorf("read artifact: %w", err)
+	}
+
+	sum := sha256.Sum256(body)
+	if hex.EncodeToString(sum[:]) != strings.TrimPrefix(a.Digest, "sha256:") {
+		return nil, errors.New("artifact digest mismatch")
+	}
+
+	return body, nil
 }
 
 func hashEntries(entries []fileHash) string {
@@ -151,14 +154,6 @@ func hashEntries(entries []fileHash) string {
 		fmt.Fprintf(h, "%d:%s\n", len(entry.path), entry.path)
 		h.Write(entry.sum[:])
 	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func hashBuildEntries(entries []fileHash) string {
-	h := sha256.New()
-	h.Write([]byte(builderVersion))
-	h.Write([]byte("\n"))
-	h.Write([]byte(hashEntries(entries)))
 	return hex.EncodeToString(h.Sum(nil))
 }
 

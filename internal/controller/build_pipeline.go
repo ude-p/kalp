@@ -1,0 +1,228 @@
+package controller
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	"github.com/ude-p/kalp/api/v1alpha1"
+)
+
+const (
+	buildHashAnnotation   = "kalp.io/build-hash"
+	buildWorkspacePath    = "/workspace"
+	buildKitImage         = "moby/buildkit:v0.35.2-rootless"
+	buildPackImage        = "buildpacksio/pack:0.41.0"
+	buildpacksBuilder     = "paketobuildpacks/builder-jammy-base:0.4.709"
+	buildDockerImage      = "docker:29.10.2-dind"
+	buildDownloadImage    = "alpine:3.25"
+	buildArtifactDownload = `set -eu
+		wget -q -O /tmp/artifact.tar.gz "$ARTIFACT_URL"
+		actual=$(sha256sum /tmp/artifact.tar.gz | cut -d' ' -f1)
+		expected=${ARTIFACT_DIGEST#sha256:}
+		if [ "$actual" != "$expected" ]; then
+			echo "artifact digest mismatch" >&2
+			exit 1
+		fi
+		tar -xzf /tmp/artifact.tar.gz -C /workspace
+	`
+)
+
+func (r *ApplicationReconciler) reconcileBuild(
+	ctx context.Context,
+	app *v1alpha1.Application,
+	art Artifact,
+	buildHash string,
+	hasDockerfile bool,
+) error {
+	targetImage := strings.TrimRight(app.Spec.Registry, "/") + "/" + app.Name + ":" + buildHash
+	sum := sha256.Sum256([]byte(app.Name + "\n" + buildHash))
+	jobName := "kalp-build-" + hex.EncodeToString(sum[:])[:16]
+	optional := true
+
+	podSpec := corev1.PodSpec{
+		RestartPolicy: corev1.RestartPolicyNever,
+		InitContainers: []corev1.Container{
+			{
+				Name:    "download",
+				Image:   buildDownloadImage,
+				Command: []string{"sh", "-c", buildArtifactDownload},
+				Env: []corev1.EnvVar{
+					{Name: "ARTIFACT_URL", Value: art.URL},
+					{Name: "ARTIFACT_DIGEST", Value: art.Digest},
+				},
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: "workspace", MountPath: buildWorkspacePath},
+				},
+			},
+		},
+		Volumes: []corev1.Volume{
+			emptyDirVolume("workspace"),
+			{
+				Name: "docker-config",
+				Secret: &corev1.SecretVolumeSource{
+					SecretName: app.Name + "-docker-config",
+					Optional:   &optional,
+					Items: []corev1.KeyToPath{
+						{Key: ".dockerconfigjson", Path: "config.json"},
+					},
+				},
+			},
+		},
+	}
+
+	if hasDockerfile {
+		uid := int64(1000)
+		podSpec.SecurityContext = &corev1.PodSecurityContext{FSGroup: &uid}
+		podSpec.Containers = []corev1.Container{
+			{
+				Name:    "buildkit",
+				Image:   buildKitImage,
+				Command: []string{"buildctl-daemonless.sh"},
+				Args: []string{
+					"build",
+					"--frontend", "dockerfile.v0",
+					"--local", "context=" + buildWorkspacePath,
+					"--local", "dockerfile=" + buildWorkspacePath,
+					"--output", "type=image,name=" + targetImage + ",push=true",
+				},
+				Env: []corev1.EnvVar{
+					{Name: "BUILDKITD_FLAGS", Value: "--oci-worker-no-process-sandbox"},
+					{Name: "DOCKER_CONFIG", Value: "/run/secrets/docker"},
+				},
+				SecurityContext: &corev1.SecurityContext{
+					SeccompProfile:  &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined},
+					AppArmorProfile: &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeUnconfined},
+					RunAsUser:       &uid,
+					RunAsGroup:      &uid,
+				},
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: "workspace", MountPath: buildWorkspacePath, ReadOnly: true},
+					{Name: "buildkitd", MountPath: "/home/user/.local/share/buildkit"},
+					{Name: "docker-config", MountPath: "/run/secrets/docker", ReadOnly: true},
+				},
+			},
+		}
+		podSpec.Volumes = append(podSpec.Volumes, emptyDirVolume("buildkitd"))
+	} else {
+		restartAlways := corev1.ContainerRestartPolicyAlways
+		privileged := true
+		podSpec.InitContainers = append(podSpec.InitContainers, corev1.Container{
+			Name:          "docker",
+			Image:         buildDockerImage,
+			Env:           []corev1.EnvVar{{Name: "DOCKER_TLS_CERTDIR", Value: ""}},
+			RestartPolicy: &restartAlways,
+			SecurityContext: &corev1.SecurityContext{
+				Privileged: &privileged,
+			},
+			StartupProbe: &corev1.Probe{
+				Exec: &corev1.ExecAction{
+					Command: []string{"docker", "-H", "tcp://127.0.0.1:2375", "info"},
+				},
+				PeriodSeconds:    2,
+				FailureThreshold: 30,
+			},
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: "workspace", MountPath: buildWorkspacePath},
+				{Name: "docker-data", MountPath: "/var/lib/docker"},
+			},
+		})
+		podSpec.Containers = []corev1.Container{
+			{
+				Name:  "pack",
+				Image: buildPackImage,
+				Args: []string{
+					"build", targetImage,
+					"--path", buildWorkspacePath,
+					"--builder", buildpacksBuilder,
+					"--publish",
+					"--trust-builder",
+				},
+				Env: []corev1.EnvVar{
+					{Name: "DOCKER_HOST", Value: "tcp://127.0.0.1:2375"},
+					{Name: "HOME", Value: "/tmp"},
+					{Name: "DOCKER_CONFIG", Value: "/run/secrets/docker"},
+				},
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: "workspace", MountPath: buildWorkspacePath},
+					{Name: "pack-home", MountPath: "/tmp"},
+					{Name: "docker-config", MountPath: "/run/secrets/docker", ReadOnly: true},
+				},
+			},
+		}
+		podSpec.Volumes = append(
+			podSpec.Volumes,
+			emptyDirVolume("docker-data"),
+			emptyDirVolume("pack-home"),
+		)
+	}
+
+	job := &batchv1.Job{
+		Name:      jobName,
+		Namespace: app.Namespace,
+		Annotations: map[string]string{
+			buildHashAnnotation: buildHash,
+		},
+		Spec: batchv1.JobSpec{
+			Template: corev1.PodTemplateSpec{
+				Spec: podSpec,
+			},
+		},
+	}
+	if err := controllerutil.SetControllerReference(app, job, r.Scheme); err != nil {
+		return err
+	}
+	if err := r.Create(ctx, job); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func (r *ApplicationReconciler) observeBuild(ctx context.Context, app *v1alpha1.Application) (bool, error) {
+	var jobs batchv1.JobList
+	if err := r.List(ctx, &jobs, client.InNamespace(app.Namespace)); err != nil {
+		return false, err
+	}
+
+	var latest *batchv1.Job
+	for i := range jobs.Items {
+		job := &jobs.Items[i]
+		if !metav1.IsControlledBy(job, app) || job.Status.Succeeded == 0 {
+			continue
+		}
+		if job.Annotations[buildHashAnnotation] == "" {
+			continue
+		}
+		if latest == nil || job.CreationTimestamp.After(latest.CreationTimestamp.Time) {
+			latest = job
+		}
+	}
+	if latest == nil {
+		return false, nil
+	}
+
+	buildHash := latest.Annotations[buildHashAnnotation]
+	if app.Status.BuildHash == buildHash {
+		return false, nil
+	}
+	app.Status.BuildHash = buildHash
+	return true, nil
+}
+
+func emptyDirVolume(name string) corev1.Volume {
+	return corev1.Volume{
+		Name:     name,
+		EmptyDir: &corev1.EmptyDirVolumeSource{},
+	}
+}

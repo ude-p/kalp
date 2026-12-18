@@ -6,6 +6,7 @@ import (
 	"time"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,6 +35,16 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
+	buildChanged, err := r.observeBuild(ctx, app)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if buildChanged {
+		if err := r.Status().Update(ctx, app); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	name, err := repositoryName(app.Spec.Repository.URL, app.Spec.Repository.Branch)
 	if err != nil {
 		return r.fail(ctx, app, "InvalidRepositoryURL", err)
@@ -60,21 +71,29 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		klog.InfoS("waiting for artifact", "gitRepository", gitRepo.Name)
 		return ctrl.Result{}, nil
 	}
-	if app.Status.ProcessedRevision == art.Revision {
+	if app.Status.ProcessedRevision != art.Revision {
+		source, err := art.Fetch(ctx)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+
+		klog.InfoS("fetched artifact", "gitRepository", gitRepo.Name, "revision", art.Revision)
+		if source.ConfigHash != app.Status.ConfigHash {
+			if err := r.reconcileConfig(ctx, app, source); err != nil {
+				return ctrl.Result{}, err
+			}
+			app.Status.ConfigHash = source.ConfigHash
+		}
+		if source.BuildHash != app.Status.BuildHash {
+			if err := r.reconcileBuild(ctx, app, art, source.BuildHash, source.HasDockerfile); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		app.Status.ProcessedRevision = art.Revision
+		if err := r.Status().Update(ctx, app); err != nil {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, nil
-	}
-
-	source, err := art.Fetch(ctx)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	klog.InfoS("fetched artifact", "gitRepository", gitRepo.Name, "revision", art.Revision, "files", len(source.Files), "dockerfile", source.Dockerfile != nil, "configHash", source.ConfigHash, "buildHash", source.BuildHash)
-	app.Status.ProcessedRevision = art.Revision
-	app.Status.ConfigHash = source.ConfigHash
-	app.Status.BuildHash = source.BuildHash
-	if err := r.Status().Update(ctx, app); err != nil {
-		return ctrl.Result{}, err
 	}
 
 	return ctrl.Result{}, nil
@@ -100,5 +119,6 @@ func (r *ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Application{}).
 		Owns(&sourcev1.GitRepository{}).
+		Owns(&batchv1.Job{}).
 		Complete(r)
 }
