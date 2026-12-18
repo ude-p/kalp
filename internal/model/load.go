@@ -85,8 +85,12 @@ func (b *Bundle) loadApp(data []byte) error {
 
 func (b *Bundle) loadSecrets(data []byte) error {
 	groups := SecretGroups{}
-	if err := yaml.Unmarshal(data, &groups); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(&groups); err != nil {
 		return fmt.Errorf("decode %s: %w", secretsFile, err)
+	}
+	if err := decoder.Decode(new(SecretGroups)); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("decode %s: expected a single document", secretsFile)
 	}
 
 	b.Secrets = groups

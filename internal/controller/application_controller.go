@@ -79,8 +79,12 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 		klog.InfoS("fetched artifact", "gitRepository", gitRepo.Name, "revision", art.Revision)
 		if source.ConfigHash != app.Status.ConfigHash {
-			if err := r.reconcileConfig(ctx, app, source); err != nil {
+			applied, err := r.reconcileConfig(ctx, app, source)
+			if err != nil {
 				return ctrl.Result{}, err
+			}
+			if !applied {
+				return ctrl.Result{}, nil
 			}
 			app.Status.ConfigHash = source.ConfigHash
 		}

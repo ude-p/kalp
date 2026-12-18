@@ -18,8 +18,13 @@ const (
 
 // Validate checks the application, overrides, secrets, and manifests.
 func (b *Bundle) Validate(environment string) error {
+	if b.App == nil {
+		return errors.New("application is not loaded")
+	}
+
 	errs := b.validateApp()
 	errs = append(errs, b.validateOverrides()...)
+	errs = append(errs, b.validateSecrets()...)
 	errs = append(errs, b.validateManifests(environment)...)
 
 	return errors.Join(errs...)
@@ -32,6 +37,7 @@ func (b *Bundle) validateApp() []error {
 		errs = append(errs, errors.New("workload: at least one workload is required"))
 	}
 	errs = append(errs, b.validateVolumes(b.App.Volume)...)
+	errs = append(errs, b.validateConfigs(b.App.Config)...)
 
 	names := make([]string, 0, len(b.App.Workload))
 	for name := range b.App.Workload {
@@ -56,8 +62,15 @@ func (b *Bundle) validateOverrides() []error {
 	slices.Sort(names)
 
 	for _, environment := range names {
+		if environment == "" {
+			errs = append(errs, errors.New("override name must not be empty"))
+		}
+
 		override := b.App.Overrides[environment]
 		for _, err := range b.validateVolumes(override.Volume) {
+			errs = append(errs, fmt.Errorf("override %q: %w", environment, err))
+		}
+		for _, err := range b.validateConfigs(override.Config) {
 			errs = append(errs, fmt.Errorf("override %q: %w", environment, err))
 		}
 
@@ -94,14 +107,15 @@ func (b *Bundle) validateOverrides() []error {
 func (b *Bundle) validateWorkload(name string, workload Workload, volumes map[string]string, configs map[string]Config) []error {
 	var errs []error
 
+	if name == "" {
+		errs = append(errs, errors.New("workload name must not be empty"))
+	}
+
 	if workload.Image == nil || *workload.Image == "" {
 		errs = append(errs, fmt.Errorf("workload %q: image is required", name))
 	}
 
-	workloadType := DefaultWorkloadType
-	if workload.Type != nil && *workload.Type != "" {
-		workloadType = *workload.Type
-	}
+	workloadType := workload.EffectiveType()
 
 	switch workloadType {
 	case DeploymentWorkload, StatefulSetWorkload, JobWorkload:
@@ -109,22 +123,21 @@ func (b *Bundle) validateWorkload(name string, workload Workload, volumes map[st
 		errs = append(errs, fmt.Errorf("workload %q: unknown type %q, expected deployment, stateful or job", name, workloadType))
 	}
 
-	if workload.replicaCount() < 0 {
+	if workload.ReplicaCount() < 0 {
 		errs = append(errs, fmt.Errorf("workload %q: replicas must not be negative", name))
 	}
 
+	ports := make(map[int]struct{}, len(workload.Ports))
 	for _, port := range workload.Ports {
-		if port < 1 || port > 65535 {
-			errs = append(errs, fmt.Errorf("workload %q: port %d is outside 1-65535", name, port))
-		}
+		ports[port] = struct{}{}
 	}
 
 	for _, route := range workload.Routes {
 		if route.Host == "" {
 			errs = append(errs, fmt.Errorf("workload %q: route host is required", name))
 		}
-		if route.Port < 1 || route.Port > 65535 {
-			errs = append(errs, fmt.Errorf("workload %q: route port %d is outside 1-65535", name, route.Port))
+		if _, ok := ports[route.Port]; !ok {
+			errs = append(errs, fmt.Errorf("workload %q: route port %d is not defined in ports", name, route.Port))
 		}
 	}
 
@@ -165,6 +178,42 @@ func (b *Bundle) validateVolumes(volumes map[string]string) []error {
 		}
 		if volumes[name] == "" {
 			errs = append(errs, fmt.Errorf("volume %q: value is required", name))
+		}
+	}
+
+	return errs
+}
+
+func (b *Bundle) validateConfigs(configs map[string]Config) []error {
+	var errs []error
+
+	names := make([]string, 0, len(configs))
+	for name := range configs {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	for _, name := range names {
+		if name == "" {
+			errs = append(errs, errors.New("config name must not be empty"))
+		}
+	}
+
+	return errs
+}
+
+func (b *Bundle) validateSecrets() []error {
+	var errs []error
+
+	names := make([]string, 0, len(b.Secrets))
+	for name := range b.Secrets {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	for _, name := range names {
+		if name == "" {
+			errs = append(errs, errors.New("secret group name must not be empty"))
 		}
 	}
 

@@ -36,11 +36,20 @@ type Workload struct {
 	Routes   []Route           `yaml:"routes,omitempty"`
 }
 
-func (w Workload) replicaCount() int {
+// ReplicaCount returns the requested replicas or the default.
+func (w Workload) ReplicaCount() int {
 	if w.Replicas == nil {
 		return DefaultReplicas
 	}
 	return *w.Replicas
+}
+
+// EffectiveType returns the workload type or the default.
+func (w Workload) EffectiveType() WorkloadType {
+	if w.Type != nil && *w.Type != "" {
+		return *w.Type
+	}
+	return DefaultWorkloadType
 }
 
 // WorkloadType is the Kubernetes object a workload runs as.
@@ -123,6 +132,42 @@ func mergeConfig(base, override map[string]Config) map[string]Config {
 		}
 	}
 	return merged
+}
+
+// Resolve returns the app with the selected environment override applied.
+func (b *Bundle) Resolve(environment string) *App {
+	if b.App == nil {
+		return &App{}
+	}
+
+	resolved := &App{
+		Workload: maps.Clone(b.App.Workload),
+		Volume:   maps.Clone(b.App.Volume),
+		Config:   maps.Clone(b.App.Config),
+	}
+	override, ok := b.App.Overrides[environment]
+	if !ok {
+		return resolved
+	}
+
+	if override.Volume != nil {
+		resolved.Volume = mergeStringMap(resolved.Volume, override.Volume)
+	}
+	if override.Config != nil {
+		resolved.Config = mergeConfig(resolved.Config, override.Config)
+	}
+	if len(override.Workload) > 0 && resolved.Workload == nil {
+		resolved.Workload = map[string]Workload{}
+	}
+	for name, workload := range override.Workload {
+		if base, ok := resolved.Workload[name]; ok {
+			resolved.Workload[name] = mergeWorkload(base, workload)
+			continue
+		}
+		resolved.Workload[name] = workload
+	}
+
+	return resolved
 }
 
 // Config is a set of values rendered into a ConfigMap.
