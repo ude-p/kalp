@@ -122,10 +122,6 @@ spec:
                 type: string
               processedRevision:
                 type: string
-              publicKey:
-                description: PublicKey is the age public key clients use to encrypt
-                  .kalp secrets.
-                type: string
               readyReplicas:
                 format: int32
                 type: integer

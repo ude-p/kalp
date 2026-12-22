@@ -14,8 +14,8 @@ import (
 const (
 	// FileName is the Kalp application file inside the artifact's .kalp directory.
 	FileName = "kalp.yaml"
-	// secretsFile holds encrypted secrets, decrypted later by the controller.
-	secretsFile = "secrets.enc.yaml"
+	// SecretsFile holds encrypted secrets, decrypted later by the controller.
+	SecretsFile = "secrets.enc.yaml"
 	// manifestsDir holds plain Kubernetes manifests Kalp does not model.
 	manifestsDir = "manifests/"
 )
@@ -47,7 +47,7 @@ func (b *Bundle) Load(files map[string][]byte) error {
 			if err := b.loadApp(data); err != nil {
 				errs = append(errs, err)
 			}
-		case name == secretsFile:
+		case name == SecretsFile:
 			if err := b.loadSecrets(data); err != nil {
 				errs = append(errs, err)
 			}
@@ -87,10 +87,10 @@ func (b *Bundle) loadSecrets(data []byte) error {
 	groups := SecretGroups{}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	if err := decoder.Decode(&groups); err != nil {
-		return fmt.Errorf("decode %s: %w", secretsFile, err)
+		return fmt.Errorf("decode %s: %w", SecretsFile, err)
 	}
 	if err := decoder.Decode(new(SecretGroups)); !errors.Is(err, io.EOF) {
-		return fmt.Errorf("decode %s: expected a single document", secretsFile)
+		return fmt.Errorf("decode %s: expected a single document", SecretsFile)
 	}
 
 	b.Secrets = groups

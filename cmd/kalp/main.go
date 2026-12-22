@@ -44,7 +44,7 @@ func main() {
 		return
 	}
 
-	if err := mgr.Add(&api.Server{Client: mgr.GetClient()}); err != nil {
+	if err := mgr.Add(&api.Server{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}); err != nil {
 		klog.ErrorS(err, "add API server")
 		return
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -42,11 +43,58 @@ func (r *ApplicationReconciler) reconcileBuild(
 	art Artifact,
 	buildHash string,
 	hasDockerfile bool,
-) error {
-	targetImage := strings.TrimRight(app.Spec.Registry, "/") + "/" + app.Name + ":" + buildHash
+) (bool, error) {
+	registry := strings.TrimRight(app.Spec.Registry, "/")
+	targetImage := registry + "/" + app.Name + ":" + buildHash
+	cacheImage := registry + "/" + app.Name + "-cache"
 	sum := sha256.Sum256([]byte(app.Name + "\n" + buildHash))
 	jobName := "kalp-build-" + hex.EncodeToString(sum[:])[:16]
 	optional := true
+
+	var jobs batchv1.JobList
+	if err := r.List(ctx, &jobs, client.InNamespace(app.Namespace)); err != nil {
+		return false, err
+	}
+	waiting := false
+	for i := range jobs.Items {
+		job := &jobs.Items[i]
+		if !metav1.IsControlledBy(job, app) || job.Annotations[buildHashAnnotation] == "" {
+			continue
+		}
+		if job.Status.Succeeded > 0 {
+			continue
+		}
+		finished := false
+		for _, condition := range job.Status.Conditions {
+			if condition.Status == corev1.ConditionTrue &&
+				(condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed) {
+				finished = true
+				break
+			}
+		}
+		if finished {
+			continue
+		}
+		if job.DeletionTimestamp != nil {
+			waiting = true
+			continue
+		}
+		if job.Annotations[buildHashAnnotation] == buildHash {
+			waiting = true
+			continue
+		}
+
+		if err := r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
+			if !apierrors.IsNotFound(err) {
+				return false, fmt.Errorf("cancel build job %q: %w", job.Name, err)
+			}
+			continue
+		}
+		waiting = true
+	}
+	if waiting {
+		return false, nil
+	}
 
 	podSpec := corev1.PodSpec{
 		RestartPolicy: corev1.RestartPolicyNever,
@@ -92,6 +140,8 @@ func (r *ApplicationReconciler) reconcileBuild(
 					"--frontend", "dockerfile.v0",
 					"--local", "context=" + buildWorkspacePath,
 					"--local", "dockerfile=" + buildWorkspacePath,
+					"--import-cache", "type=registry,ref=" + cacheImage + ":buildkit",
+					"--export-cache", "type=registry,ref=" + cacheImage + ":buildkit,mode=max,ignore-error=true",
 					"--output", "type=image,name=" + targetImage + ",push=true",
 				},
 				Env: []corev1.EnvVar{
@@ -145,6 +195,7 @@ func (r *ApplicationReconciler) reconcileBuild(
 					"--builder", buildpacksBuilder,
 					"--publish",
 					"--trust-builder",
+					"--cache-image", cacheImage + ":buildpacks",
 				},
 				Env: []corev1.EnvVar{
 					{Name: "DOCKER_HOST", Value: "tcp://127.0.0.1:2375"},
@@ -178,15 +229,15 @@ func (r *ApplicationReconciler) reconcileBuild(
 		},
 	}
 	if err := controllerutil.SetControllerReference(app, job, r.Scheme); err != nil {
-		return err
+		return false, err
 	}
 	if err := r.Create(ctx, job); err != nil {
 		if apierrors.IsAlreadyExists(err) {
-			return nil
+			return true, nil
 		}
-		return err
+		return false, err
 	}
-	return nil
+	return true, nil
 }
 
 func (r *ApplicationReconciler) observeBuild(ctx context.Context, app *v1alpha1.Application) (bool, error) {

@@ -11,7 +11,9 @@ import (
 	"github.com/ude-p/kalp/internal/secrets"
 )
 
-func (s *Server) authorize(next http.Handler) http.Handler {
+type accessRequest func(*http.Request) *authzv1.ResourceAttributes
+
+func (s *Server) authorize(requestAccess accessRequest, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Fields(r.Header.Get("Authorization"))
 		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
@@ -32,10 +34,9 @@ func (s *Server) authorize(next http.Handler) http.Handler {
 			return
 		}
 
-		namespace := r.PathValue("namespace")
-		name := r.PathValue("name")
-		if namespace == "" || name == "" {
-			http.Error(w, "namespace and application name are required", http.StatusBadRequest)
+		attributes := requestAccess(r)
+		if attributes == nil {
+			http.Error(w, "invalid request path", http.StatusBadRequest)
 			return
 		}
 
@@ -44,31 +45,53 @@ func (s *Server) authorize(next http.Handler) http.Handler {
 			extra[key] = authzv1.ExtraValue(values)
 		}
 
-		access := &authzv1.SubjectAccessReview{
+		accessReview := &authzv1.SubjectAccessReview{
 			Spec: authzv1.SubjectAccessReviewSpec{
 				User:   review.Status.User.Username,
 				UID:    review.Status.User.UID,
 				Groups: review.Status.User.Groups,
 				Extra:  extra,
-				ResourceAttributes: &authzv1.ResourceAttributes{
-					Verb:      "get",
-					Group:     "",
-					Resource:  "secrets",
-					Namespace: namespace,
-					Name:      secrets.KeySecretName(name),
-				},
+				ResourceAttributes: attributes,
 			},
 		}
-		if err := s.Client.Create(r.Context(), access); err != nil {
-			klog.ErrorS(err, "create subject access review", "namespace", namespace, "application", name)
+		if err := s.Client.Create(r.Context(), accessReview); err != nil {
+			klog.ErrorS(err, "create subject access review")
 			http.Error(w, "authorize request", http.StatusInternalServerError)
 			return
 		}
-		if !access.Status.Allowed {
+		if !accessReview.Status.Allowed {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+func decryptAccess(r *http.Request) *authzv1.ResourceAttributes {
+	namespace := r.PathValue("namespace")
+	name := r.PathValue("name")
+	if namespace == "" || name == "" {
+		return nil
+	}
+	return &authzv1.ResourceAttributes{
+		Verb:      "get",
+		Group:     "",
+		Resource:  "secrets",
+		Namespace: namespace,
+		Name:      secrets.KeySecretName(name),
+	}
+}
+
+func createApplicationAccess(r *http.Request) *authzv1.ResourceAttributes {
+	namespace := r.PathValue("namespace")
+	if namespace == "" {
+		return nil
+	}
+	return &authzv1.ResourceAttributes{
+		Verb:      "create",
+		Group:     "kalp.io",
+		Resource:  "applications",
+		Namespace: namespace,
+	}
 }

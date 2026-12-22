@@ -27,6 +27,7 @@ const (
 
 type Server struct {
 	Client client.Client
+	Reader client.Reader
 }
 
 func (*Server) NeedLeaderElection() bool {
@@ -35,7 +36,8 @@ func (*Server) NeedLeaderElection() bool {
 
 func (s *Server) Start(ctx context.Context) error {
 	mux := http.NewServeMux()
-	mux.Handle("POST /v1/namespaces/{namespace}/applications/{name}/secrets/decrypt", s.authorize(http.HandlerFunc(s.decryptSecrets)))
+	mux.Handle("POST /v1/namespaces/{namespace}/applications/{name}/secrets/decrypt", s.authorize(decryptAccess, http.HandlerFunc(s.decryptSecrets)))
+	mux.Handle("POST /v1/namespaces/{namespace}/application-keys", s.authorize(createApplicationAccess, http.HandlerFunc(s.ensureApplicationKey)))
 
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
@@ -88,7 +90,7 @@ func (s *Server) decryptSecrets(w http.ResponseWriter, r *http.Request) {
 	}
 
 	app := &v1alpha1.Application{}
-	if err := s.Client.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, app); err != nil {
+	if err := s.Reader.Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: name}, app); err != nil {
 		if apierrors.IsNotFound(err) {
 			http.Error(w, "application not found", http.StatusNotFound)
 			return
@@ -101,7 +103,7 @@ func (s *Server) decryptSecrets(w http.ResponseWriter, r *http.Request) {
 	keySecret := &corev1.Secret{}
 	keySecret.Name = secrets.KeySecretName(name)
 	keySecret.Namespace = namespace
-	if err := s.Client.Get(r.Context(), client.ObjectKeyFromObject(keySecret), keySecret); err != nil {
+	if err := s.Reader.Get(r.Context(), client.ObjectKeyFromObject(keySecret), keySecret); err != nil {
 		if apierrors.IsNotFound(err) {
 			http.Error(w, "application key secret not found", http.StatusNotFound)
 			return

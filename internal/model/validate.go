@@ -143,7 +143,7 @@ func (b *Bundle) validateWorkload(name string, workload Workload, volumes map[st
 
 	for _, secret := range workload.Secrets {
 		if _, ok := b.Secrets[secret]; !ok {
-			errs = append(errs, fmt.Errorf("workload %q: secret %q is not defined in %s", name, secret, secretsFile))
+			errs = append(errs, fmt.Errorf("workload %q: secret %q is not defined in %s", name, secret, SecretsFile))
 		}
 	}
 

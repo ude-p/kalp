@@ -40,13 +40,12 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
-	publicKey, err := r.ensureKeyPair(ctx, app)
+	privateKey, err := r.loadPrivateKey(ctx, app)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	if buildChanged || app.Status.PublicKey != publicKey {
-		app.Status.PublicKey = publicKey
+	if buildChanged {
 		if err := r.Status().Update(ctx, app); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -85,8 +84,9 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 
 		klog.InfoS("fetched artifact", "gitRepository", gitRepo.Name, "revision", art.Revision)
+		configChanged := false
 		if source.ConfigHash != app.Status.ConfigHash {
-			applied, err := r.reconcileConfig(ctx, app, source)
+			applied, err := r.reconcileConfig(ctx, app, source, privateKey)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -94,10 +94,20 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 				return ctrl.Result{}, nil
 			}
 			app.Status.ConfigHash = source.ConfigHash
+			configChanged = true
 		}
 		if source.BuildHash != app.Status.BuildHash {
-			if err := r.reconcileBuild(ctx, app, art, source.BuildHash, source.HasDockerfile); err != nil {
+			started, err := r.reconcileBuild(ctx, app, art, source.BuildHash, source.HasDockerfile)
+			if err != nil {
 				return ctrl.Result{}, err
+			}
+			if !started {
+				if configChanged {
+					if err := r.Status().Update(ctx, app); err != nil {
+						return ctrl.Result{}, err
+					}
+				}
+				return ctrl.Result{}, nil
 			}
 		}
 		app.Status.ProcessedRevision = art.Revision

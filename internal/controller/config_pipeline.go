@@ -29,6 +29,7 @@ import (
 
 	"github.com/ude-p/kalp/api/v1alpha1"
 	"github.com/ude-p/kalp/internal/model"
+	"github.com/ude-p/kalp/internal/secrets"
 )
 
 const (
@@ -41,9 +42,27 @@ const (
 	configHashLabel      = "kalp.io/config-hash"
 )
 
-func (r *ApplicationReconciler) reconcileConfig(ctx context.Context, app *v1alpha1.Application, source Source) (bool, error) {
+func (r *ApplicationReconciler) reconcileConfig(ctx context.Context, app *v1alpha1.Application, source Source, privateKey string) (bool, error) {
+	configFiles := maps.Clone(source.ConfigFiles)
+	if encrypted, ok := configFiles[model.SecretsFile]; ok {
+		if privateKey == "" {
+			if _, failErr := r.fail(ctx, app, "MissingKey", errors.New("application key secret not found")); failErr != nil {
+				return false, failErr
+			}
+			return false, nil
+		}
+		plaintext, err := secrets.DecryptYAML(encrypted, privateKey)
+		if err != nil {
+			if _, failErr := r.fail(ctx, app, "InvalidSecrets", err); failErr != nil {
+				return false, failErr
+			}
+			return false, nil
+		}
+		configFiles[model.SecretsFile] = plaintext
+	}
+
 	bundle := &model.Bundle{}
-	if err := bundle.Load(source.ConfigFiles); err != nil {
+	if err := bundle.Load(configFiles); err != nil {
 		if _, failErr := r.fail(ctx, app, "InvalidConfiguration", err); failErr != nil {
 			return false, failErr
 		}
@@ -57,20 +76,32 @@ func (r *ApplicationReconciler) reconcileConfig(ctx context.Context, app *v1alph
 	}
 
 	resolved := bundle.Resolve(app.Spec.Environment)
-	if err := r.applyConfig(ctx, app, resolved, bundle.Manifests, source.BuildHash, source.ConfigHash); err != nil {
+	if err := r.applyConfig(ctx, applyConfigInput{
+		app:        app,
+		model:      resolved,
+		secrets:    bundle.Secrets,
+		manifests:  bundle.Manifests,
+		buildHash:  source.BuildHash,
+		configHash: source.ConfigHash,
+	}); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-func (r *ApplicationReconciler) applyConfig(
-	ctx context.Context,
-	app *v1alpha1.Application,
-	appModel *model.App,
-	manifests map[string][]byte,
-	buildHash string,
-	configHash string,
-) error {
+type applyConfigInput struct {
+	app        *v1alpha1.Application
+	model      *model.App
+	secrets    model.SecretGroups
+	manifests  map[string][]byte
+	buildHash  string
+	configHash string
+}
+
+func (r *ApplicationReconciler) applyConfig(ctx context.Context, input applyConfigInput) error {
+	app := input.app
+	appModel := input.model
+	configHash := input.configHash
 	prefix := app.Name + "-"
 	configVersion := configHash
 	if len(configVersion) > 16 {
@@ -89,6 +120,26 @@ func (r *ApplicationReconciler) applyConfig(
 		}
 		if err := r.applyObject(ctx, configMap); err != nil {
 			return fmt.Errorf("apply configmap %q: %w", name, err)
+		}
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(input.secrets)) {
+		data := make(map[string][]byte, len(input.secrets[name]))
+		for key, value := range input.secrets[name] {
+			data[key] = []byte(value)
+		}
+		secret := &corev1.Secret{
+			Name:      prefix + name,
+			Namespace: app.Namespace,
+			Labels:    configLabels(app.Name, configVersion),
+			Type:      corev1.SecretTypeOpaque,
+			Data:      data,
+		}
+		if err := controllerutil.SetControllerReference(app, secret, r.Scheme); err != nil {
+			return err
+		}
+		if err := r.applyObject(ctx, secret); err != nil {
+			return fmt.Errorf("apply secret %q: %w", name, err)
 		}
 	}
 
@@ -118,7 +169,7 @@ func (r *ApplicationReconciler) applyConfig(
 		}
 	}
 
-	if err := r.applyManifests(ctx, app, manifests); err != nil {
+	if err := r.applyManifests(ctx, app, input.manifests); err != nil {
 		return err
 	}
 
@@ -203,7 +254,7 @@ func (r *ApplicationReconciler) applyConfig(
 
 		image := *workload.Image
 		if image == buildImageReference {
-			image = strings.TrimRight(app.Spec.Registry, "/") + "/" + app.Name + ":" + buildHash
+			image = strings.TrimRight(app.Spec.Registry, "/") + "/" + app.Name + ":" + input.buildHash
 		}
 
 		restartPolicy := corev1.RestartPolicyAlways
@@ -415,6 +466,7 @@ func (r *ApplicationReconciler) applyManifests(ctx context.Context, app *v1alpha
 func (r *ApplicationReconciler) pruneConfig(ctx context.Context, app *v1alpha1.Application, configVersion string) error {
 	lists := []client.ObjectList{
 		&corev1.ConfigMapList{},
+		&corev1.SecretList{},
 		&corev1.PersistentVolumeClaimList{},
 		&appsv1.DeploymentList{},
 		&appsv1.StatefulSetList{},
