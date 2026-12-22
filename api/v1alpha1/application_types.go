@@ -32,6 +32,8 @@ type ApplicationStatus struct {
 	ProcessedRevision string `json:"processedRevision,omitempty"`
 	ConfigHash        string `json:"configHash,omitempty"`
 	BuildHash         string `json:"buildHash,omitempty"`
+	// PublicKey is the age public key clients use to encrypt .kalp secrets.
+	PublicKey string `json:"publicKey,omitempty"`
 
 	// +listType=map
 	// +listMapKey=type

@@ -39,7 +39,14 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if buildChanged {
+
+	publicKey, err := r.ensureKeyPair(ctx, app)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	if buildChanged || app.Status.PublicKey != publicKey {
+		app.Status.PublicKey = publicKey
 		if err := r.Status().Update(ctx, app); err != nil {
 			return ctrl.Result{}, err
 		}

@@ -13,6 +13,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/ude-p/kalp/api/v1alpha1"
+	"github.com/ude-p/kalp/internal/api"
 	"github.com/ude-p/kalp/internal/controller"
 )
 
@@ -40,6 +41,11 @@ func main() {
 	mgr, err := ctrl.NewManager(config, ctrl.Options{Scheme: scheme})
 	if err != nil {
 		klog.ErrorS(err, "create manager")
+		return
+	}
+
+	if err := mgr.Add(&api.Server{Client: mgr.GetClient()}); err != nil {
+		klog.ErrorS(err, "add API server")
 		return
 	}
 
