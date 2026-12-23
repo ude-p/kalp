@@ -45,6 +45,13 @@ spec:
                 properties:
                   branch:
                     type: string
+                  secretRef:
+                    properties:
+                      name:
+                        type: string
+                    required:
+                    - name
+                    type: object
                   url:
                     type: string
                 required:

@@ -18,6 +18,8 @@ import (
 )
 
 func main() {
+	ctrl.SetLogger(klog.Background())
+
 	var config *rest.Config
 	var err error
 

@@ -39,6 +39,11 @@ type ApplicationStatus struct {
 }
 
 type Repository struct {
-	URL    string `json:"url"`
-	Branch string `json:"branch"`
+	URL       string           `json:"url"`
+	Branch    string           `json:"branch"`
+	SecretRef *SecretReference `json:"secretRef,omitempty"`
+}
+
+type SecretReference struct {
+	Name string `json:"name"`
 }

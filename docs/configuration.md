@@ -22,6 +22,19 @@ spec:
 
 `metadata.namespace` is the namespace where Kalp creates resources. `spec.environment` selects an entry in the `overrides` map in `kalp.yaml`.
 
+For a private repository, add a Secret reference in the same namespace:
+
+```yaml
+spec:
+  repository:
+    url: https://github.com/example/private-app.git
+    branch: main
+    secretRef:
+      name: private-app-git
+```
+
+Kalp copies this name to `GitRepository.spec.secretRef`. The Secret must exist in the Application namespace and contain the authentication fields that Flux expects.
+
 ## `.kalp` directory
 
 ```text

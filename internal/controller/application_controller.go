@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/fluxcd/pkg/apis/meta"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -67,6 +68,11 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		gitRepo.Spec.URL = app.Spec.Repository.URL
 		gitRepo.Spec.Reference = &sourcev1.GitRepositoryRef{Branch: app.Spec.Repository.Branch}
 		gitRepo.Spec.Interval = metav1.Duration{Duration: fluxInterval}
+		if app.Spec.Repository.SecretRef != nil && app.Spec.Repository.SecretRef.Name != "" {
+			gitRepo.Spec.SecretRef = &meta.LocalObjectReference{Name: app.Spec.Repository.SecretRef.Name}
+		} else {
+			gitRepo.Spec.SecretRef = nil
+		}
 		return ctrl.SetControllerReference(app, gitRepo, r.Scheme)
 	}); err != nil {
 		var owned *controllerutil.AlreadyOwnedError
