@@ -1,4 +1,4 @@
-package secrets
+package keyring
 
 import (
 	"errors"
@@ -11,16 +11,6 @@ import (
 	"github.com/getsops/sops/v3/config"
 	"github.com/getsops/sops/v3/stores/yaml"
 )
-
-const (
-	keySecretSuffix = "-kalp-keys"
-	PrivateKeyData  = "private-key"
-	PublicKeyData   = "public-key"
-)
-
-func KeySecretName(appName string) string {
-	return appName + keySecretSuffix
-}
 
 func GenerateKeyPair() (string, string, error) {
 	identity, err := age.GenerateHybridIdentity()

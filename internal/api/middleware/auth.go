@@ -1,4 +1,4 @@
-package api
+package middleware
 
 import (
 	"net/http"
@@ -7,13 +7,22 @@ import (
 	authnv1 "k8s.io/api/authentication/v1"
 	authzv1 "k8s.io/api/authorization/v1"
 	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/ude-p/kalp/internal/secrets"
+	"github.com/ude-p/kalp/internal/keyring"
 )
 
-type accessRequest func(*http.Request) *authzv1.ResourceAttributes
+type Authorizer struct {
+	client client.Client
+}
 
-func (s *Server) authorize(requestAccess accessRequest, next http.Handler) http.Handler {
+type AccessRequest func(*http.Request) *authzv1.ResourceAttributes
+
+func NewAuthorizer(client client.Client) *Authorizer {
+	return &Authorizer{client: client}
+}
+
+func (a *Authorizer) Authorize(requestAccess AccessRequest, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Fields(r.Header.Get("Authorization"))
 		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
@@ -24,7 +33,7 @@ func (s *Server) authorize(requestAccess accessRequest, next http.Handler) http.
 		review := &authnv1.TokenReview{
 			Spec: authnv1.TokenReviewSpec{Token: parts[1]},
 		}
-		if err := s.Client.Create(r.Context(), review); err != nil {
+		if err := a.client.Create(r.Context(), review); err != nil {
 			klog.ErrorS(err, "create token review")
 			http.Error(w, "authenticate request", http.StatusInternalServerError)
 			return
@@ -47,14 +56,14 @@ func (s *Server) authorize(requestAccess accessRequest, next http.Handler) http.
 
 		accessReview := &authzv1.SubjectAccessReview{
 			Spec: authzv1.SubjectAccessReviewSpec{
-				User:   review.Status.User.Username,
-				UID:    review.Status.User.UID,
-				Groups: review.Status.User.Groups,
-				Extra:  extra,
+				User:               review.Status.User.Username,
+				UID:                review.Status.User.UID,
+				Groups:             review.Status.User.Groups,
+				Extra:              extra,
 				ResourceAttributes: attributes,
 			},
 		}
-		if err := s.Client.Create(r.Context(), accessReview); err != nil {
+		if err := a.client.Create(r.Context(), accessReview); err != nil {
 			klog.ErrorS(err, "create subject access review")
 			http.Error(w, "authorize request", http.StatusInternalServerError)
 			return
@@ -68,7 +77,7 @@ func (s *Server) authorize(requestAccess accessRequest, next http.Handler) http.
 	})
 }
 
-func decryptAccess(r *http.Request) *authzv1.ResourceAttributes {
+func DecryptAccess(r *http.Request) *authzv1.ResourceAttributes {
 	namespace := r.PathValue("namespace")
 	name := r.PathValue("name")
 	if namespace == "" || name == "" {
@@ -79,11 +88,11 @@ func decryptAccess(r *http.Request) *authzv1.ResourceAttributes {
 		Group:     "",
 		Resource:  "secrets",
 		Namespace: namespace,
-		Name:      secrets.KeySecretName(name),
+		Name:      keyring.KeySecretName(name),
 	}
 }
 
-func createApplicationAccess(r *http.Request) *authzv1.ResourceAttributes {
+func CreateApplicationAccess(r *http.Request) *authzv1.ResourceAttributes {
 	namespace := r.PathValue("namespace")
 	if namespace == "" {
 		return nil
@@ -93,5 +102,20 @@ func createApplicationAccess(r *http.Request) *authzv1.ResourceAttributes {
 		Group:     "kalp.io",
 		Resource:  "applications",
 		Namespace: namespace,
+	}
+}
+
+func ReadApplicationAccess(r *http.Request) *authzv1.ResourceAttributes {
+	namespace := r.PathValue("namespace")
+	name := r.PathValue("name")
+	if namespace == "" || name == "" {
+		return nil
+	}
+	return &authzv1.ResourceAttributes{
+		Verb:      "get",
+		Group:     "kalp.io",
+		Resource:  "applications",
+		Namespace: namespace,
+		Name:      name,
 	}
 }

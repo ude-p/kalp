@@ -15,13 +15,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/ude-p/kalp/api/v1alpha1"
-	"github.com/ude-p/kalp/internal/secrets"
+	"github.com/ude-p/kalp/internal/keyring"
 	"github.com/ude-p/kalp/internal/shared"
 )
 
 func (r *ApplicationReconciler) loadPrivateKey(ctx context.Context, app *v1alpha1.Application) (string, error) {
 	keySecret := &corev1.Secret{}
-	keySecret.Name = secrets.KeySecretName(app.Name)
+	keySecret.Name = keyring.KeySecretName(app.Name)
 	keySecret.Namespace = app.Namespace
 
 	if err := r.Get(ctx, client.ObjectKeyFromObject(keySecret), keySecret); err != nil {
@@ -40,7 +40,7 @@ func (r *ApplicationReconciler) loadPrivateKey(ctx context.Context, app *v1alpha
 		}
 	}
 
-	privateKey := string(keySecret.Data[secrets.PrivateKeyData])
+	privateKey := string(keySecret.Data[keyring.PrivateKeyData])
 	if privateKey == "" {
 		return "", errors.New("key secret is missing private key")
 	}

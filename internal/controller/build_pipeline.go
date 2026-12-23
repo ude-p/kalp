@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -15,10 +16,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/ude-p/kalp/api/v1alpha1"
+	"github.com/ude-p/kalp/internal/shared"
 )
 
 const (
 	buildHashAnnotation   = "kalp.io/build-hash"
+	buildIDLabel          = "kalp.io/build-id"
 	buildWorkspacePath    = "/workspace"
 	buildKitImage         = "moby/buildkit:v0.35.2-rootless"
 	buildPackImage        = "buildpacksio/pack:0.41.0"
@@ -49,6 +52,7 @@ func (r *ApplicationReconciler) reconcileBuild(
 	cacheImage := registry + "/" + app.Name + "-cache"
 	sum := sha256.Sum256([]byte(app.Name + "\n" + buildHash))
 	jobName := "kalp-build-" + hex.EncodeToString(sum[:])[:16]
+	buildID := shared.BuildID(buildHash)
 	optional := true
 
 	var jobs batchv1.JobList
@@ -216,15 +220,22 @@ func (r *ApplicationReconciler) reconcileBuild(
 		)
 	}
 
+	buildLabels := map[string]string{
+		applicationLabel: app.Name,
+		componentLabel:   "build",
+		buildIDLabel:     buildID,
+	}
 	job := &batchv1.Job{
 		Name:      jobName,
 		Namespace: app.Namespace,
+		Labels:    buildLabels,
 		Annotations: map[string]string{
 			buildHashAnnotation: buildHash,
 		},
 		Spec: batchv1.JobSpec{
 			Template: corev1.PodTemplateSpec{
-				Spec: podSpec,
+				Labels: buildLabels,
+				Spec:   podSpec,
 			},
 		},
 	}
@@ -276,4 +287,73 @@ func emptyDirVolume(name string) corev1.Volume {
 		Name:     name,
 		EmptyDir: &corev1.EmptyDirVolumeSource{},
 	}
+}
+
+func (r *ApplicationReconciler) syncBuildImages(ctx context.Context, app *v1alpha1.Application) error {
+	if app.Status.BuildHash == "" {
+		return nil
+	}
+
+	desiredImage := strings.TrimRight(app.Spec.Registry, "/") + "/" + app.Name + ":" + app.Status.BuildHash
+	selector := client.MatchingLabels{
+		applicationLabel: app.Name,
+		managedByLabel:   managedByConfig,
+		buildImageLabel:  "true",
+	}
+
+	var deployments appsv1.DeploymentList
+	if err := r.List(ctx, &deployments, client.InNamespace(app.Namespace), selector); err != nil {
+		return err
+	}
+	for i := range deployments.Items {
+		deployment := &deployments.Items[i]
+		before := deployment.DeepCopy()
+		workloadName := deployment.Labels[workloadLabel]
+		changed, found := setContainerImage(deployment.Spec.Template.Spec.Containers, workloadName, desiredImage)
+		if !found {
+			return fmt.Errorf("deployment %q: container %q not found", deployment.Name, workloadName)
+		}
+		if !changed {
+			continue
+		}
+		if err := r.Patch(ctx, deployment, client.MergeFrom(before)); err != nil {
+			return fmt.Errorf("update deployment %q image: %w", deployment.Name, err)
+		}
+	}
+
+	var statefulSets appsv1.StatefulSetList
+	if err := r.List(ctx, &statefulSets, client.InNamespace(app.Namespace), selector); err != nil {
+		return err
+	}
+	for i := range statefulSets.Items {
+		statefulSet := &statefulSets.Items[i]
+		before := statefulSet.DeepCopy()
+		workloadName := statefulSet.Labels[workloadLabel]
+		changed, found := setContainerImage(statefulSet.Spec.Template.Spec.Containers, workloadName, desiredImage)
+		if !found {
+			return fmt.Errorf("statefulset %q: container %q not found", statefulSet.Name, workloadName)
+		}
+		if !changed {
+			continue
+		}
+		if err := r.Patch(ctx, statefulSet, client.MergeFrom(before)); err != nil {
+			return fmt.Errorf("update statefulset %q image: %w", statefulSet.Name, err)
+		}
+	}
+
+	return nil
+}
+
+func setContainerImage(containers []corev1.Container, name, image string) (bool, bool) {
+	for i := range containers {
+		if containers[i].Name != name {
+			continue
+		}
+		if containers[i].Image == image {
+			return false, true
+		}
+		containers[i].Image = image
+		return true, true
+	}
+	return false, false
 }

@@ -51,6 +51,10 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 	}
 
+	if err := r.syncBuildImages(ctx, app); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	name, err := repositoryName(app.Spec.Repository.URL, app.Spec.Repository.Branch)
 	if err != nil {
 		return r.fail(ctx, app, "InvalidRepositoryURL", err)
@@ -86,7 +90,11 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		klog.InfoS("fetched artifact", "gitRepository", gitRepo.Name, "revision", art.Revision)
 		configChanged := false
 		if source.ConfigHash != app.Status.ConfigHash {
-			applied, err := r.reconcileConfig(ctx, app, source, privateKey)
+			configBuildHash := source.BuildHash
+			if app.Status.BuildHash != "" {
+				configBuildHash = app.Status.BuildHash
+			}
+			applied, err := r.reconcileConfig(ctx, app, source, privateKey, configBuildHash)
 			if err != nil {
 				return ctrl.Result{}, err
 			}

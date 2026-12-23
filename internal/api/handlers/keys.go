@@ -1,23 +1,16 @@
-package api
+package handlers
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 
-	"github.com/ude-p/kalp/internal/secrets"
 	"github.com/ude-p/kalp/internal/shared"
 )
 
@@ -32,7 +25,7 @@ type ensureKeyResponse struct {
 	PublicKey   string `json:"publicKey"`
 }
 
-func (s *Server) ensureApplicationKey(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) EnsureApplicationKey(w http.ResponseWriter, r *http.Request) {
 	namespace := r.PathValue("namespace")
 
 	var request ensureKeyRequest
@@ -49,7 +42,7 @@ func (s *Server) ensureApplicationKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	publicKey, err := s.ensureApplicationKeySecret(r.Context(), namespace, appName)
+	publicKey, err := h.keyring.Ensure(r.Context(), namespace, appName)
 	if err != nil {
 		klog.ErrorS(err, "ensure application key", "namespace", namespace, "application", appName)
 		http.Error(w, "ensure application key", http.StatusInternalServerError)
@@ -63,52 +56,6 @@ func (s *Server) ensureApplicationKey(w http.ResponseWriter, r *http.Request) {
 	}); err != nil {
 		klog.ErrorS(err, "write key response", "namespace", namespace, "application", appName)
 	}
-}
-
-func (s *Server) ensureApplicationKeySecret(ctx context.Context, namespace, appName string) (string, error) {
-	key := types.NamespacedName{
-		Namespace: namespace,
-		Name:      secrets.KeySecretName(appName),
-	}
-
-	keySecret := &corev1.Secret{}
-	if err := s.Reader.Get(ctx, key, keySecret); err == nil {
-		return publicKeyFromSecret(keySecret)
-	} else if !apierrors.IsNotFound(err) {
-		return "", fmt.Errorf("get key secret: %w", err)
-	}
-
-	privateKey, publicKey, err := secrets.GenerateKeyPair()
-	if err != nil {
-		return "", err
-	}
-	keySecret = &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
-		Type:       corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			secrets.PrivateKeyData: []byte(privateKey),
-			secrets.PublicKeyData:  []byte(publicKey),
-		},
-	}
-	if err := s.Client.Create(ctx, keySecret); err != nil {
-		if !apierrors.IsAlreadyExists(err) {
-			return "", fmt.Errorf("create key secret: %w", err)
-		}
-		if err := s.Reader.Get(ctx, key, keySecret); err != nil {
-			return "", fmt.Errorf("get existing key secret: %w", err)
-		}
-		return publicKeyFromSecret(keySecret)
-	}
-
-	return publicKey, nil
-}
-
-func publicKeyFromSecret(secret *corev1.Secret) (string, error) {
-	publicKey := string(secret.Data[secrets.PublicKeyData])
-	if publicKey == "" {
-		return "", errors.New("key secret is missing public key")
-	}
-	return publicKey, nil
 }
 
 func applicationName(rawURL string) (string, error) {
