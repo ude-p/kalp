@@ -25,9 +25,9 @@ type Server struct {
 	auth    *middleware.Authorizer
 }
 
-func NewServer(client client.Client, reader client.Reader, lokiURL string) *Server {
+func NewServer(client client.Client, reader client.Reader) *Server {
 	return &Server{
-		handler: handlers.New(client, reader, loki.NewClient(lokiURL)),
+		handler: handlers.New(client, reader, loki.NewClient()),
 		auth:    middleware.NewAuthorizer(client),
 	}
 }

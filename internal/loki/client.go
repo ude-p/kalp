@@ -26,12 +26,9 @@ type Entry struct {
 	Labels    map[string]string
 }
 
-func NewClient(baseURL string) *Client {
-	if baseURL == "" {
-		baseURL = DefaultURL
-	}
+func NewClient() *Client {
 	return &Client{
-		baseURL:    strings.TrimRight(baseURL, "/"),
+		baseURL:    DefaultURL,
 		httpClient: &http.Client{Timeout: 10 * time.Second},
 	}
 }

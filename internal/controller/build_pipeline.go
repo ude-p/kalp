@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -338,6 +339,56 @@ func (r *ApplicationReconciler) syncBuildImages(ctx context.Context, app *v1alph
 		}
 		if err := r.Patch(ctx, statefulSet, client.MergeFrom(before)); err != nil {
 			return fmt.Errorf("update statefulset %q image: %w", statefulSet.Name, err)
+		}
+	}
+
+	desiredBuildID := shared.BuildID(app.Status.BuildHash)
+	var jobs batchv1.JobList
+	if err := r.List(ctx, &jobs, client.InNamespace(app.Namespace), selector); err != nil {
+		return err
+	}
+	for i := range jobs.Items {
+		job := &jobs.Items[i]
+		if job.DeletionTimestamp != nil || job.Labels[buildIDLabel] == desiredBuildID {
+			continue
+		}
+
+		workloadName := job.Labels[workloadLabel]
+		configVersion := job.Labels[configHashLabel]
+		if workloadName == "" || configVersion == "" {
+			return fmt.Errorf("job %q is missing workload or config hash labels", job.Name)
+		}
+
+		newJob := &batchv1.Job{}
+		newJob.Name = workloadJobName(app.Name, workloadName, configVersion, desiredBuildID)
+		newJob.Namespace = app.Namespace
+		newJob.Labels = maps.Clone(job.Labels)
+		newJob.Labels[buildIDLabel] = desiredBuildID
+		newJob.Spec.Template = *job.Spec.Template.DeepCopy()
+		if newJob.Spec.Template.Labels == nil {
+			newJob.Spec.Template.Labels = map[string]string{}
+		}
+		newJob.Spec.Template.Labels[buildIDLabel] = desiredBuildID
+		if job.Spec.Parallelism != nil {
+			newJob.Spec.Parallelism = new(int32(*job.Spec.Parallelism))
+		}
+		if job.Spec.Completions != nil {
+			newJob.Spec.Completions = new(int32(*job.Spec.Completions))
+		}
+
+		_, found := setContainerImage(newJob.Spec.Template.Spec.Containers, workloadName, desiredImage)
+		if !found {
+			return fmt.Errorf("job %q: container %q not found", job.Name, workloadName)
+		}
+
+		if err := controllerutil.SetControllerReference(app, newJob, r.Scheme); err != nil {
+			return err
+		}
+		if err := r.Create(ctx, newJob); err != nil && !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create job %q: %w", newJob.Name, err)
+		}
+		if err := r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete old job %q: %w", job.Name, err)
 		}
 	}
 

@@ -30,6 +30,7 @@ import (
 	"github.com/ude-p/kalp/api/v1alpha1"
 	"github.com/ude-p/kalp/internal/keyring"
 	"github.com/ude-p/kalp/internal/model"
+	"github.com/ude-p/kalp/internal/shared"
 )
 
 const (
@@ -377,10 +378,16 @@ func (r *ApplicationReconciler) applyJobs(ctx context.Context, input applyInput,
 			return err
 		}
 		template.Spec.RestartPolicy = corev1.RestartPolicyNever
+		buildID := ""
+		if isBuiltImage(workload) {
+			buildID = shared.BuildID(input.buildHash)
+			metadataLabels[buildImageLabel] = "true"
+			metadataLabels[buildIDLabel] = buildID
+			template.Labels[buildIDLabel] = buildID
+		}
 		replicas := int32(workload.ReplicaCount())
-		sum := sha256.Sum256([]byte(input.app.Name + "\n" + workloadName + "\n" + input.configHash))
 		job := &batchv1.Job{
-			Name:      "kalp-job-" + hex.EncodeToString(sum[:])[:16],
+			Name:      workloadJobName(input.app.Name, workloadName, configVersion, buildID),
 			Namespace: input.app.Namespace,
 			Labels:    maps.Clone(metadataLabels),
 			Spec: batchv1.JobSpec{
@@ -397,6 +404,15 @@ func (r *ApplicationReconciler) applyJobs(ctx context.Context, input applyInput,
 		}
 	}
 	return nil
+}
+
+func workloadJobName(appName, workloadName, configVersion, buildID string) string {
+	seed := appName + "\n" + workloadName + "\n" + configVersion
+	if buildID != "" {
+		seed += "\n" + buildID
+	}
+	sum := sha256.Sum256([]byte(seed))
+	return "kalp-job-" + hex.EncodeToString(sum[:])[:16]
 }
 
 func (r *ApplicationReconciler) applyServices(ctx context.Context, input applyInput, configVersion string) error {

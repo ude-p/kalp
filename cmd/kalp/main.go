@@ -38,13 +38,17 @@ func main() {
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
 	utilruntime.Must(sourcev1.AddToScheme(scheme))
 
-	mgr, err := ctrl.NewManager(config, ctrl.Options{Scheme: scheme})
+	mgr, err := ctrl.NewManager(config, ctrl.Options{
+		Scheme:           scheme,
+		LeaderElection:   os.Getenv("APP_ENV") != "dev",
+		LeaderElectionID: "kalp.io",
+	})
 	if err != nil {
 		klog.ErrorS(err, "create manager")
 		return
 	}
 
-	if err := mgr.Add(api.NewServer(mgr.GetClient(), mgr.GetAPIReader(), os.Getenv("KALP_LOKI_URL"))); err != nil {
+	if err := mgr.Add(api.NewServer(mgr.GetClient(), mgr.GetAPIReader())); err != nil {
 		klog.ErrorS(err, "add API server")
 		return
 	}
