@@ -1,0 +1,223 @@
+# Configuration
+
+Kalp reads application configuration from the `.kalp` directory in the Git repository.
+
+## Application resource
+
+An Application selects the repository, registry, and environment used for deployment.
+
+```yaml
+apiVersion: kalp.io/v1alpha1
+kind: Application
+metadata:
+  name: payments
+  namespace: production
+spec:
+  repository:
+    url: https://github.com/example/payments.git
+    branch: main
+  registry: ghcr.io/example
+  environment: production
+```
+
+`metadata.namespace` is the namespace where Kalp creates resources. `spec.environment` selects an entry in the `overrides` map in `kalp.yaml`.
+
+## `.kalp` directory
+
+```text
+.kalp/
+├── kalp.yaml
+├── secrets.enc.yaml
+└── manifests/
+```
+
+`kalp.yaml` is required. `secrets.enc.yaml` and `manifests/` are optional. Kalp rejects unexpected files inside `.kalp/`.
+
+Changes inside `.kalp/` change the configuration hash. Changes outside `.kalp/` change the build hash.
+
+## `kalp.yaml`
+
+`kalp.yaml` accepts four top-level fields:
+
+- `workload`: workload definitions. At least one workload is required.
+- `volume`: volume names and sizes.
+- `config`: named groups of key-value pairs that become ConfigMaps.
+- `overrides`: environment-specific changes to `workload`, `volume`, and `config`.
+
+Kalp rejects unknown fields in `kalp.yaml`.
+
+### Workload fields
+
+The `workload` field is a map from workload name to workload definition.
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `type` | No | `deployment`, `stateful`, or `job`. The default is `deployment`. |
+| `image` | Yes | Container image. Use `kalp://build` to use the image built from the repository. |
+| `replicas` | No | Replica count. The default is `1`. For a Job, this sets `parallelism` and `completions`. |
+| `cpu` | No | Kubernetes CPU quantity. Kalp sets it as both the request and the limit. |
+| `memory` | No | Kubernetes memory quantity. Kalp sets it as both the request and the limit. |
+| `ports` | No | TCP ports. Kalp creates a Service when this list is not empty. |
+| `env` | No | Literal environment variables. |
+| `config` | No | ConfigMap names to import with `envFrom`. Each name must exist in `config`. |
+| `secrets` | No | Secret group names to import with `envFrom`. Each group must exist in `secrets.enc.yaml`. |
+| `command` | No | Container command. |
+| `args` | No | Container arguments. |
+| `mounts` | No | Map from volume name to container mount path. Each volume must exist in `volume`. |
+| `routes` | No | Ingress routes with `host` and `port`. Each port must exist in `ports`. |
+
+A workload becomes a Deployment, StatefulSet, or Job. When a workload has ports, Kalp also creates a Service with the same name. When a workload has routes, Kalp creates an Ingress with path `/` and prefix path matching.
+
+When a workload has mounts, Deployments use the `Recreate` strategy. StatefulSets declare the mounted volumes as `volumeClaimTemplates`.
+
+### Volumes
+
+`volume` maps a volume name to a storage size.
+
+```yaml
+volume:
+  data: 10Gi
+```
+
+Kalp creates persistent volume claims with the `longhorn` storage class and `ReadWriteOnce` access mode. A StatefulSet uses a `volumeClaimTemplate` and does not get a separate claim unless another workload also uses that volume.
+
+### Configuration groups
+
+`config` maps a group name to key-value pairs.
+
+```yaml
+config:
+  app:
+    LOG_LEVEL: info
+    APP_MODE: production
+```
+
+Kalp creates a ConfigMap named `<application>-<group>`. A workload imports it when its `config` list contains the group name.
+
+### Environment overrides
+
+`overrides` maps an environment name to a partial set of `workload`, `volume`, and `config` values.
+
+```yaml
+workload:
+  api:
+    image: kalp://build
+    replicas: 2
+
+overrides:
+  staging:
+    workload:
+      api:
+        replicas: 1
+```
+
+Kalp resolves the override selected by `spec.environment`. Provided workload fields replace base fields. Workload `env` and `mounts` maps merge with the base values. The top-level `volume` map merges with the base values, and the top-level `config` map merges by group and key.
+
+### Routes
+
+```yaml
+workload:
+  api:
+    image: ghcr.io/example/api:latest
+    ports:
+      - 8080
+    routes:
+      - host: api.example.com
+        port: 8080
+```
+
+The route port must appear in the workload `ports` list. The host must not be empty.
+
+## `secrets.enc.yaml`
+
+`secrets.enc.yaml` is a SOPS-encrypted YAML file. Its plaintext form is a map from secret group name to key-value pairs.
+
+```yaml
+database:
+  username: app
+  password: change-me
+```
+
+Kalp creates one Kubernetes Secret per group. The Secret name is `<application>-<group>`. A workload imports the group when its `secrets` list contains the group name.
+
+See [Secrets](secrets.md) for key creation, encryption, and decryption.
+
+## `manifests/`
+
+Files under `manifests/` contain raw Kubernetes YAML. A file can contain multiple documents. Every document must be an object.
+
+Kalp applies each document with server-side apply and records `kalp` as the field manager.
+
+The controller applies these rules:
+
+- A namespaced object with no `metadata.namespace` receives the Application namespace.
+- If a manifest sets `metadata.namespace`, it must match the Application namespace.
+- A namespaced object in the Application namespace receives an owner reference to the Application.
+- Cluster-scoped objects and objects in other namespaces do not receive an owner reference.
+
+Kalp does not add configuration labels to raw manifests and does not track them for pruning. Kubernetes garbage collection removes owned objects when the Application is deleted.
+
+## Resource names
+
+- ConfigMap: `<application>-<group>`
+- Kubernetes Secret: `<application>-<group>`
+- Standalone PersistentVolumeClaim: `<application>-<volume>`
+- Deployment, StatefulSet, Service, and Ingress: `<application>-<workload>`
+- Workload Job: `kalp-job-<hash>`
+- Build Job: `kalp-build-<hash>`
+- Built image: `<registry>/<application>:<build hash>`
+
+Kalp removes generated configuration resources when their `kalp.io/config-hash` label differs from the current configuration hash.
+
+## Validation
+
+Kalp validates the bundle before it applies resources:
+
+- At least one workload must exist.
+- Every workload must have an image and a supported type.
+- Replicas must not be negative.
+- Route hosts must not be empty, and route ports must exist in `ports`.
+- Every referenced volume, configuration group, and secret group must exist.
+- Volume names and sizes must not be empty.
+- Raw manifest documents must be objects.
+- A raw manifest that sets `metadata.namespace` must use the Application namespace.
+
+## Complete example
+
+```yaml
+workload:
+  api:
+    type: deployment
+    image: kalp://build
+    replicas: 2
+    cpu: 250m
+    memory: 256Mi
+    ports:
+      - 8080
+    env:
+      LOG_LEVEL: info
+    config:
+      - app
+    secrets:
+      - database
+    mounts:
+      data: /var/lib/data
+    routes:
+      - host: api.example.com
+        port: 8080
+
+volume:
+  data: 10Gi
+
+config:
+  app:
+    APP_MODE: production
+
+overrides:
+  staging:
+    workload:
+      api:
+        replicas: 1
+```
+
+The example references the `database` secret group, so `.kalp/secrets.enc.yaml` must define that group.
