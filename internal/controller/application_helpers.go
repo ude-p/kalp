@@ -16,7 +16,7 @@ import (
 
 	"github.com/ude-p/kalp/api/v1alpha1"
 	"github.com/ude-p/kalp/internal/keyring"
-	"github.com/ude-p/kalp/internal/shared"
+	sh "github.com/ude-p/kalp/internal/shared"
 )
 
 func (r *ApplicationReconciler) loadPrivateKey(ctx context.Context, app *v1alpha1.Application) (string, error) {
@@ -51,7 +51,7 @@ func (r *ApplicationReconciler) loadPrivateKey(ctx context.Context, app *v1alpha
 // repositoryName derives the GitRepository name from a repository URL and
 // branch, so that the same repository always maps to the same object.
 func repositoryName(rawURL, branch string) (string, error) {
-	normalized, err := shared.NormalizeRepository(rawURL)
+	normalized, err := sh.NormalizeRepository(rawURL)
 	if err != nil {
 		return "", err
 	}

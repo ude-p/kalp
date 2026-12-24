@@ -48,7 +48,7 @@ API server (:8090)
 | Config pipeline | Turns `.kalp` files into Kubernetes resources. |
 | Build pipeline | Creates build Jobs that push application images to the configured registry. |
 | Image sync | Updates workload images after a build succeeds. |
-| API server | Creates application keys, decrypts application secrets, and serves logs. |
+| API server | Creates application namespaces and keys, decrypts application secrets, and serves logs. |
 
 ### Reconciliation flow
 
@@ -93,6 +93,7 @@ The API server listens on `:8090` and runs on every manager replica.
 
 - `GET /v1/namespaces/{namespace}/applications/{name}/logs`
 - `POST /v1/namespaces/{namespace}/applications/{name}/secrets/decrypt`
-- `POST /v1/namespaces/{namespace}/application-keys`
+- `POST /v1/applications/{application}/environments/{environment}/init`
+- `POST /v1/applications/{application}/environments/{environment}/key`
 
 The API server requires a Kubernetes bearer token for each request. `TokenReview` authenticates the caller. `SubjectAccessReview` checks whether the caller can access the requested Application or Secret. The logs endpoint queries Loki by namespace, Application, component, workload, build ID, time range, and tail limit.

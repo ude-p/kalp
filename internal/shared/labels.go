@@ -1,0 +1,18 @@
+package shared
+
+const (
+	LabelApplication = "kalp.io/application"
+	LabelEnvironment = "kalp.io/environment"
+	LabelWorkload    = "kalp.io/workload"
+	LabelManagedBy   = "kalp.io/managed-by"
+	LabelConfigHash  = "kalp.io/config-hash"
+	LabelBuildImage  = "kalp.io/build-image"
+	LabelComponent   = "kalp.io/component"
+	LabelBuildID     = "kalp.io/build-id"
+
+	AnnotationBuildHash = "kalp.io/build-hash"
+
+	ManagedByConfig   = "config"
+	ComponentWorkload = "workload"
+	ComponentBuild    = "build"
+)

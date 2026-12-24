@@ -68,8 +68,8 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		gitRepo.Spec.URL = app.Spec.Repository.URL
 		gitRepo.Spec.Reference = &sourcev1.GitRepositoryRef{Branch: app.Spec.Repository.Branch}
 		gitRepo.Spec.Interval = metav1.Duration{Duration: fluxInterval}
-		if app.Spec.Repository.SecretRef != nil && app.Spec.Repository.SecretRef.Name != "" {
-			gitRepo.Spec.SecretRef = &meta.LocalObjectReference{Name: app.Spec.Repository.SecretRef.Name}
+		if app.Spec.Repository.SecretRef != "" {
+			gitRepo.Spec.SecretRef = &meta.LocalObjectReference{Name: app.Spec.Repository.SecretRef}
 		} else {
 			gitRepo.Spec.SecretRef = nil
 		}

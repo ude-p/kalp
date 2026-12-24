@@ -8,6 +8,7 @@ import (
 )
 
 type Handler struct {
+	client  client.Client
 	reader  client.Reader
 	keyring *keyring.Store
 	loki    *loki.Client
@@ -15,6 +16,7 @@ type Handler struct {
 
 func New(client client.Client, reader client.Reader, lokiClient *loki.Client) *Handler {
 	return &Handler{
+		client:  client,
 		reader:  reader,
 		keyring: keyring.NewStore(client, reader),
 		loki:    lokiClient,

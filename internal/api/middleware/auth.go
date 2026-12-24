@@ -92,16 +92,17 @@ func DecryptAccess(r *http.Request) *authzv1.ResourceAttributes {
 	}
 }
 
-func CreateApplicationAccess(r *http.Request) *authzv1.ResourceAttributes {
-	namespace := r.PathValue("namespace")
-	if namespace == "" {
+func ApplicationEnvironmentAccess(r *http.Request) *authzv1.ResourceAttributes {
+	application := strings.TrimSpace(r.PathValue("application"))
+	environment := strings.TrimSpace(r.PathValue("environment"))
+	if application == "" || environment == "" {
 		return nil
 	}
 	return &authzv1.ResourceAttributes{
 		Verb:      "create",
 		Group:     "kalp.io",
 		Resource:  "applications",
-		Namespace: namespace,
+		Namespace: application + "-" + environment,
 	}
 }
 

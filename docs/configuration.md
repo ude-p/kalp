@@ -29,8 +29,7 @@ spec:
   repository:
     url: https://github.com/example/private-app.git
     branch: main
-    secretRef:
-      name: private-app-git
+    secretRef: private-app-git
 ```
 
 Kalp copies this name to `GitRepository.spec.secretRef`. The Secret must exist in the Application namespace and contain the authentication fields that Flux expects.

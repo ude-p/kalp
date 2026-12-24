@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	keySecretSuffix = "-kalp-keys"
+	keySecretSuffix = "-sops-key"
 	PrivateKeyData  = "private-key"
 	PublicKeyData   = "public-key"
 )

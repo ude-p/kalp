@@ -30,19 +30,12 @@ import (
 	"github.com/ude-p/kalp/api/v1alpha1"
 	"github.com/ude-p/kalp/internal/keyring"
 	"github.com/ude-p/kalp/internal/model"
-	"github.com/ude-p/kalp/internal/shared"
+	sh "github.com/ude-p/kalp/internal/shared"
 )
 
 const (
 	longhornStorageClass = "longhorn"
 	buildImageReference  = "kalp://build"
-	applicationLabel     = "kalp.io/application"
-	workloadLabel        = "kalp.io/workload"
-	managedByLabel       = "kalp.io/managed-by"
-	managedByConfig      = "config"
-	configHashLabel      = "kalp.io/config-hash"
-	buildImageLabel      = "kalp.io/build-image"
-	componentLabel       = "kalp.io/component"
 )
 
 func (r *ApplicationReconciler) reconcileConfig(ctx context.Context, app *v1alpha1.Application, source Source, privateKey, buildHash string) (bool, error) {
@@ -272,7 +265,7 @@ func (r *ApplicationReconciler) applyDeployments(ctx context.Context, input appl
 
 		podLabels, metadataLabels := workloadLabels(input.app.Name, workloadName, configVersion)
 		if isBuiltImage(workload) {
-			metadataLabels[buildImageLabel] = "true"
+			metadataLabels[sh.LabelBuildImage] = "true"
 		}
 		template, err := r.podTemplate(podTemplateInput{
 			app:          input.app,
@@ -315,7 +308,7 @@ func (r *ApplicationReconciler) applyStatefulSets(ctx context.Context, input app
 
 		podLabels, metadataLabels := workloadLabels(input.app.Name, workloadName, configVersion)
 		if isBuiltImage(workload) {
-			metadataLabels[buildImageLabel] = "true"
+			metadataLabels[sh.LabelBuildImage] = "true"
 		}
 		template, err := r.podTemplate(podTemplateInput{
 			app:          input.app,
@@ -380,10 +373,10 @@ func (r *ApplicationReconciler) applyJobs(ctx context.Context, input applyInput,
 		template.Spec.RestartPolicy = corev1.RestartPolicyNever
 		buildID := ""
 		if isBuiltImage(workload) {
-			buildID = shared.BuildID(input.buildHash)
-			metadataLabels[buildImageLabel] = "true"
-			metadataLabels[buildIDLabel] = buildID
-			template.Labels[buildIDLabel] = buildID
+			buildID = sh.BuildID(input.buildHash)
+			metadataLabels[sh.LabelBuildImage] = "true"
+			metadataLabels[sh.LabelBuildID] = buildID
+			template.Labels[sh.LabelBuildID] = buildID
 		}
 		replicas := int32(workload.ReplicaCount())
 		job := &batchv1.Job{
@@ -507,11 +500,11 @@ func workloadResourceName(appName, workloadName string) string {
 
 func workloadLabels(appName, workloadName, configVersion string) (map[string]string, map[string]string) {
 	podLabels := map[string]string{
-		applicationLabel: appName,
-		workloadLabel:    workloadName,
+		sh.LabelApplication: appName,
+		sh.LabelWorkload:    workloadName,
 	}
 	metadataLabels := configLabels(appName, configVersion)
-	metadataLabels[workloadLabel] = workloadName
+	metadataLabels[sh.LabelWorkload] = workloadName
 	return podLabels, metadataLabels
 }
 
@@ -532,9 +525,9 @@ func (r *ApplicationReconciler) podTemplate(input podTemplateInput) (corev1.PodT
 	buildHash := input.buildHash
 	prefix := app.Name + "-"
 	podLabels := map[string]string{
-		applicationLabel: app.Name,
-		workloadLabel:    input.workloadName,
-		componentLabel:   "workload",
+		sh.LabelApplication: app.Name,
+		sh.LabelWorkload:    input.workloadName,
+		sh.LabelComponent:   sh.ComponentWorkload,
 	}
 
 	var resources corev1.ResourceRequirements
@@ -669,8 +662,8 @@ func (r *ApplicationReconciler) pruneConfig(ctx context.Context, app *v1alpha1.A
 		&networkingv1.IngressList{},
 	}
 	selector := client.MatchingLabels{
-		applicationLabel: app.Name,
-		managedByLabel:   managedByConfig,
+		sh.LabelApplication: app.Name,
+		sh.LabelManagedBy:   sh.ManagedByConfig,
 	}
 
 	for _, list := range lists {
@@ -686,7 +679,7 @@ func (r *ApplicationReconciler) pruneConfig(ctx context.Context, app *v1alpha1.A
 			if !ok {
 				continue
 			}
-			if object.GetLabels()[configHashLabel] == configVersion {
+			if object.GetLabels()[sh.LabelConfigHash] == configVersion {
 				continue
 			}
 			if err := r.Delete(ctx, object); err != nil && !apierrors.IsNotFound(err) {
@@ -700,9 +693,9 @@ func (r *ApplicationReconciler) pruneConfig(ctx context.Context, app *v1alpha1.A
 
 func configLabels(appName, configVersion string) map[string]string {
 	return map[string]string{
-		applicationLabel: appName,
-		managedByLabel:   managedByConfig,
-		configHashLabel:  configVersion,
+		sh.LabelApplication: appName,
+		sh.LabelManagedBy:   sh.ManagedByConfig,
+		sh.LabelConfigHash:  configVersion,
 	}
 }
 

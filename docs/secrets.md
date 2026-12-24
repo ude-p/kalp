@@ -4,7 +4,7 @@ Kalp uses one age key pair for each Application. The public key encrypts `.kalp/
 
 ## Key storage
 
-Kalp stores the key pair in a Kubernetes Secret named `<application>-kalp-keys` in the Application namespace.
+Kalp stores the key pair in a Kubernetes Secret named `<application>-sops-key` in the Application namespace, `<application>-<environment>`.
 
 The Secret has two data keys:
 
@@ -17,30 +17,37 @@ The controller also checks the Secret `metadata.ownerReferences`. If the Applica
 
 ## Create or retrieve a key
 
-Call the Kalp API to create an Application key pair:
+Initialize the namespace, then create or retrieve the key:
 
 ```http
-POST /v1/namespaces/{namespace}/application-keys
+POST /v1/applications/{application}/environments/{environment}/init
 Authorization: Bearer <token>
-Content-Type: application/json
-
-{"repository":"https://github.com/example/payments.git"}
 ```
 
-The API derives the Application name from the normalized repository URL and returns the name and active public key:
+The init endpoint creates the namespace `<application>-<environment>` when it does not exist.
+
+Then request the key:
+
+```http
+POST /v1/applications/{application}/environments/{environment}/key
+Authorization: Bearer <token>
+```
+
+The key endpoint creates or reads the key Secret and returns the Application name, namespace, and active public key:
 
 ```json
 {
-  "application": "payments-1a2b3c4d",
+  "application": "payments",
+  "namespace": "payments-staging",
   "publicKey": "age1pq1..."
 }
 ```
 
-The controller looks for the key Secret named `<Application.metadata.name>-kalp-keys`. Use the returned `application` value as the Application resource name.
+The controller looks for the key Secret named `<Application.metadata.name>-sops-key` in the Application namespace.
 
 The endpoint is idempotent. If the key Secret already exists, it returns the existing public key. The current implementation does not rotate existing keys.
 
-Calling this endpoint requires permission to `create` `applications` in the `kalp.io` API group in the target namespace.
+Calling the init and key endpoints requires permission to `create` `applications` in the `kalp.io` API group in the derived namespace.
 
 ## Secret file format
 
@@ -123,7 +130,7 @@ The endpoint returns:
 - `404` when the Application or key Secret does not exist.
 - `413` when the body exceeds 1 MiB.
 
-Authorization checks `get` permission on the core `secrets` resource named `<name>-kalp-keys` in the Application namespace.
+Authorization checks `get` permission on the core `secrets` resource named `<name>-sops-key` in the Application namespace.
 
 ## Editing workflow
 

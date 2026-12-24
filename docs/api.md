@@ -23,34 +23,57 @@ The API returns:
 | Endpoint | Required Kubernetes permission |
 | --- | --- |
 | `GET .../logs` | `get` on `kalp.io` resource `applications` with the Application namespace and name. |
-| `POST .../secrets/decrypt` | `get` on core resource `secrets` with the Application namespace and the name `<application>-kalp-keys`. |
-| `POST .../application-keys` | `create` on `kalp.io` resource `applications` in the target namespace. |
+| `POST .../secrets/decrypt` | `get` on core resource `secrets` with the Application namespace and the name `<application>-sops-key`. |
+| `POST /v1/applications/{application}/environments/{environment}/init` | `create` on `kalp.io` resource `applications` in `<application>-<environment>`. |
+| `POST /v1/applications/{application}/environments/{environment}/key` | `create` on `kalp.io` resource `applications` in `<application>-<environment>`. |
 
-## Application keys
+## Initialize the application namespace
 
 ```http
-POST /v1/namespaces/{namespace}/application-keys
+POST /v1/applications/{application}/environments/{environment}/init
 Authorization: Bearer <token>
-Content-Type: application/json
 ```
 
-Request body:
+The endpoint has no request body. It derives the namespace name:
 
-```json
-{
-  "repository": "https://github.com/example/payments.git"
-}
+```text
+<application>-<environment>
 ```
 
-The body limit is 64 KiB, and unknown JSON fields are rejected.
+It creates the namespace when it does not exist and adds these labels:
 
-The API derives the Application name from the normalized repository URL. It creates `<application>-kalp-keys` when the Secret does not exist. When the Secret exists, it returns the existing public key.
+```text
+kalp.io/application=<application>
+kalp.io/environment=<environment>
+```
 
 Response:
 
 ```json
 {
-  "application": "payments-1a2b3c4d",
+  "namespace": "payments-staging"
+}
+```
+
+The endpoint returns `201` when it creates the namespace and `200` when the namespace already exists with the same labels. It returns `409` when the namespace exists with different labels.
+
+## Application keys
+
+```http
+POST /v1/applications/{application}/environments/{environment}/key
+Authorization: Bearer <token>
+```
+
+The endpoint has no request body. It requires the namespace `<application>-<environment>` to exist and match the application and environment labels.
+
+It creates `<application>-sops-key` when the Secret does not exist. When the Secret exists, it returns the existing public key.
+
+Response:
+
+```json
+{
+  "application": "payments",
+  "namespace": "payments-staging",
   "publicKey": "age1pq1..."
 }
 ```

@@ -17,12 +17,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/ude-p/kalp/api/v1alpha1"
-	"github.com/ude-p/kalp/internal/shared"
+	sh "github.com/ude-p/kalp/internal/shared"
 )
 
 const (
-	buildHashAnnotation   = "kalp.io/build-hash"
-	buildIDLabel          = "kalp.io/build-id"
 	buildWorkspacePath    = "/workspace"
 	buildKitImage         = "moby/buildkit:v0.35.2-rootless"
 	buildPackImage        = "buildpacksio/pack:0.41.0"
@@ -53,7 +51,7 @@ func (r *ApplicationReconciler) reconcileBuild(
 	cacheImage := registry + "/" + app.Name + "-cache"
 	sum := sha256.Sum256([]byte(app.Name + "\n" + buildHash))
 	jobName := "kalp-build-" + hex.EncodeToString(sum[:])[:16]
-	buildID := shared.BuildID(buildHash)
+	buildID := sh.BuildID(buildHash)
 	optional := true
 
 	var jobs batchv1.JobList
@@ -63,7 +61,7 @@ func (r *ApplicationReconciler) reconcileBuild(
 	waiting := false
 	for i := range jobs.Items {
 		job := &jobs.Items[i]
-		if !metav1.IsControlledBy(job, app) || job.Annotations[buildHashAnnotation] == "" {
+		if !metav1.IsControlledBy(job, app) || job.Annotations[sh.AnnotationBuildHash] == "" {
 			continue
 		}
 		if job.Status.Succeeded > 0 {
@@ -84,7 +82,7 @@ func (r *ApplicationReconciler) reconcileBuild(
 			waiting = true
 			continue
 		}
-		if job.Annotations[buildHashAnnotation] == buildHash {
+		if job.Annotations[sh.AnnotationBuildHash] == buildHash {
 			waiting = true
 			continue
 		}
@@ -222,16 +220,16 @@ func (r *ApplicationReconciler) reconcileBuild(
 	}
 
 	buildLabels := map[string]string{
-		applicationLabel: app.Name,
-		componentLabel:   "build",
-		buildIDLabel:     buildID,
+		sh.LabelApplication: app.Name,
+		sh.LabelComponent:   sh.ComponentBuild,
+		sh.LabelBuildID:     buildID,
 	}
 	job := &batchv1.Job{
 		Name:      jobName,
 		Namespace: app.Namespace,
 		Labels:    buildLabels,
 		Annotations: map[string]string{
-			buildHashAnnotation: buildHash,
+			sh.AnnotationBuildHash: buildHash,
 		},
 		Spec: batchv1.JobSpec{
 			Template: corev1.PodTemplateSpec{
@@ -264,7 +262,7 @@ func (r *ApplicationReconciler) observeBuild(ctx context.Context, app *v1alpha1.
 		if !metav1.IsControlledBy(job, app) || job.Status.Succeeded == 0 {
 			continue
 		}
-		if job.Annotations[buildHashAnnotation] == "" {
+		if job.Annotations[sh.AnnotationBuildHash] == "" {
 			continue
 		}
 		if latest == nil || job.CreationTimestamp.After(latest.CreationTimestamp.Time) {
@@ -275,7 +273,7 @@ func (r *ApplicationReconciler) observeBuild(ctx context.Context, app *v1alpha1.
 		return false, nil
 	}
 
-	buildHash := latest.Annotations[buildHashAnnotation]
+	buildHash := latest.Annotations[sh.AnnotationBuildHash]
 	if app.Status.BuildHash == buildHash {
 		return false, nil
 	}
@@ -297,9 +295,9 @@ func (r *ApplicationReconciler) syncBuildImages(ctx context.Context, app *v1alph
 
 	desiredImage := strings.TrimRight(app.Spec.Registry, "/") + "/" + app.Name + ":" + app.Status.BuildHash
 	selector := client.MatchingLabels{
-		applicationLabel: app.Name,
-		managedByLabel:   managedByConfig,
-		buildImageLabel:  "true",
+		sh.LabelApplication: app.Name,
+		sh.LabelManagedBy:   sh.ManagedByConfig,
+		sh.LabelBuildImage:  "true",
 	}
 
 	var deployments appsv1.DeploymentList
@@ -309,7 +307,7 @@ func (r *ApplicationReconciler) syncBuildImages(ctx context.Context, app *v1alph
 	for i := range deployments.Items {
 		deployment := &deployments.Items[i]
 		before := deployment.DeepCopy()
-		workloadName := deployment.Labels[workloadLabel]
+		workloadName := deployment.Labels[sh.LabelWorkload]
 		changed, found := setContainerImage(deployment.Spec.Template.Spec.Containers, workloadName, desiredImage)
 		if !found {
 			return fmt.Errorf("deployment %q: container %q not found", deployment.Name, workloadName)
@@ -329,7 +327,7 @@ func (r *ApplicationReconciler) syncBuildImages(ctx context.Context, app *v1alph
 	for i := range statefulSets.Items {
 		statefulSet := &statefulSets.Items[i]
 		before := statefulSet.DeepCopy()
-		workloadName := statefulSet.Labels[workloadLabel]
+		workloadName := statefulSet.Labels[sh.LabelWorkload]
 		changed, found := setContainerImage(statefulSet.Spec.Template.Spec.Containers, workloadName, desiredImage)
 		if !found {
 			return fmt.Errorf("statefulset %q: container %q not found", statefulSet.Name, workloadName)
@@ -342,19 +340,19 @@ func (r *ApplicationReconciler) syncBuildImages(ctx context.Context, app *v1alph
 		}
 	}
 
-	desiredBuildID := shared.BuildID(app.Status.BuildHash)
+	desiredBuildID := sh.BuildID(app.Status.BuildHash)
 	var jobs batchv1.JobList
 	if err := r.List(ctx, &jobs, client.InNamespace(app.Namespace), selector); err != nil {
 		return err
 	}
 	for i := range jobs.Items {
 		job := &jobs.Items[i]
-		if job.DeletionTimestamp != nil || job.Labels[buildIDLabel] == desiredBuildID {
+		if job.DeletionTimestamp != nil || job.Labels[sh.LabelBuildID] == desiredBuildID {
 			continue
 		}
 
-		workloadName := job.Labels[workloadLabel]
-		configVersion := job.Labels[configHashLabel]
+		workloadName := job.Labels[sh.LabelWorkload]
+		configVersion := job.Labels[sh.LabelConfigHash]
 		if workloadName == "" || configVersion == "" {
 			return fmt.Errorf("job %q is missing workload or config hash labels", job.Name)
 		}
@@ -363,12 +361,12 @@ func (r *ApplicationReconciler) syncBuildImages(ctx context.Context, app *v1alph
 		newJob.Name = workloadJobName(app.Name, workloadName, configVersion, desiredBuildID)
 		newJob.Namespace = app.Namespace
 		newJob.Labels = maps.Clone(job.Labels)
-		newJob.Labels[buildIDLabel] = desiredBuildID
+		newJob.Labels[sh.LabelBuildID] = desiredBuildID
 		newJob.Spec.Template = *job.Spec.Template.DeepCopy()
 		if newJob.Spec.Template.Labels == nil {
 			newJob.Spec.Template.Labels = map[string]string{}
 		}
-		newJob.Spec.Template.Labels[buildIDLabel] = desiredBuildID
+		newJob.Spec.Template.Labels[sh.LabelBuildID] = desiredBuildID
 		if job.Spec.Parallelism != nil {
 			newJob.Spec.Parallelism = new(int32(*job.Spec.Parallelism))
 		}

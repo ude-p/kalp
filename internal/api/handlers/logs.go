@@ -13,7 +13,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/ude-p/kalp/api/v1alpha1"
-	"github.com/ude-p/kalp/internal/shared"
+	sh "github.com/ude-p/kalp/internal/shared"
 )
 
 const (
@@ -84,11 +84,11 @@ func (h *Handler) Logs(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "no successful build", http.StatusNotFound)
 				return
 			}
-			buildID = shared.BuildID(app.Status.BuildHash)
+			buildID = sh.BuildID(app.Status.BuildHash)
 		} else {
 			buildID = build
 			if len(buildID) > 16 {
-				buildID = shared.BuildID(buildID)
+				buildID = sh.BuildID(buildID)
 			}
 		}
 	}
