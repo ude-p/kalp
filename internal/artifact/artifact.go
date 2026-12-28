@@ -1,4 +1,4 @@
-package controller
+package artifact
 
 import (
 	"archive/tar"
@@ -21,8 +21,9 @@ import (
 )
 
 const (
-	kalpDir = ".kalp/"
-	maxSize = 64 << 20
+	kalpDir      = ".kalp/"
+	manifestsDir = "manifests/"
+	maxSize      = 64 << 20
 )
 
 var artifactClient = &http.Client{Timeout: 5 * time.Minute}
@@ -34,9 +35,10 @@ type Artifact struct {
 	Revision string
 }
 
-// Source holds the configuration files and hashes of one artifact.
-type Source struct {
+// Snapshot holds the files and hashes of one artifact revision.
+type Snapshot struct {
 	ConfigFiles   map[string][]byte
+	ManifestFiles map[string][]byte
 	ConfigHash    string
 	BuildHash     string
 	HasDockerfile bool
@@ -48,30 +50,33 @@ type fileHash struct {
 }
 
 // Fetch downloads and verifies the artifact, then hashes every regular file.
-func (a Artifact) Fetch(ctx context.Context) (Source, error) {
-	body, err := a.Download(ctx)
+func (a Artifact) Fetch(ctx context.Context) (Snapshot, error) {
+	body, err := a.download(ctx)
 	if err != nil {
-		return Source{}, err
+		return Snapshot{}, err
 	}
 
 	reader, err := gzip.NewReader(bytes.NewReader(body))
 	if err != nil {
-		return Source{}, fmt.Errorf("open artifact: %w", err)
+		return Snapshot{}, fmt.Errorf("open artifact: %w", err)
 	}
 	defer reader.Close()
 
-	source := Source{ConfigFiles: map[string][]byte{}}
+	snapshot := Snapshot{
+		ConfigFiles:   map[string][]byte{},
+		ManifestFiles: map[string][]byte{},
+	}
 	var configEntries, buildEntries []fileHash
 	tarReader := tar.NewReader(reader)
 	for {
 		header, err := tarReader.Next()
 		if errors.Is(err, io.EOF) {
-			source.ConfigHash = hashEntries(configEntries)
-			source.BuildHash = hashEntries(buildEntries)
-			return source, nil
+			snapshot.ConfigHash = hashEntries(configEntries)
+			snapshot.BuildHash = hashEntries(buildEntries)
+			return snapshot, nil
 		}
 		if err != nil {
-			return Source{}, fmt.Errorf("read artifact: %w", err)
+			return Snapshot{}, fmt.Errorf("read artifact: %w", err)
 		}
 
 		name := strings.TrimPrefix(header.Name, "./")
@@ -81,7 +86,7 @@ func (a Artifact) Fetch(ctx context.Context) (Source, error) {
 
 		configFile := strings.HasPrefix(name, kalpDir)
 		if name == "Dockerfile" {
-			source.HasDockerfile = true
+			snapshot.HasDockerfile = true
 		}
 
 		var data []byte
@@ -89,33 +94,35 @@ func (a Artifact) Fetch(ctx context.Context) (Source, error) {
 		if configFile {
 			data, err = io.ReadAll(tarReader)
 			if err != nil {
-				return Source{}, fmt.Errorf("read artifact entry %q: %w", name, err)
+				return Snapshot{}, fmt.Errorf("read artifact entry %q: %w", name, err)
 			}
-			sum = sha256.Sum256(data)
-		} else {
-			h := sha256.New()
-			if _, err := io.Copy(h, tarReader); err != nil {
-				return Source{}, fmt.Errorf("read artifact entry %q: %w", name, err)
-			}
-			copy(sum[:], h.Sum(nil))
-		}
-
-		if configFile {
 			path := strings.TrimPrefix(name, kalpDir)
 			if path == "" {
 				continue
 			}
+			if manifestPath, ok := strings.CutPrefix(path, manifestsDir); ok {
+				if manifestPath != "" {
+					snapshot.ManifestFiles[manifestPath] = data
+				}
+				continue
+			}
+			sum = sha256.Sum256(data)
 			configEntries = append(configEntries, fileHash{path: path, sum: sum})
-			source.ConfigFiles[path] = data
+			snapshot.ConfigFiles[path] = data
 			continue
 		}
 
+		h := sha256.New()
+		if _, err := io.Copy(h, tarReader); err != nil {
+			return Snapshot{}, fmt.Errorf("read artifact entry %q: %w", name, err)
+		}
+		copy(sum[:], h.Sum(nil))
 		buildEntries = append(buildEntries, fileHash{path: name, sum: sum})
 	}
 }
 
-// Download retrieves and verifies the compressed artifact.
-func (a Artifact) Download(ctx context.Context) ([]byte, error) {
+// download retrieves and verifies the compressed artifact.
+func (a Artifact) download(ctx context.Context) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build artifact request: %w", err)
@@ -157,7 +164,7 @@ func hashEntries(entries []fileHash) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func readyArtifact(gitRepo *sourcev1.GitRepository) (Artifact, bool) {
+func Ready(gitRepo *sourcev1.GitRepository) (Artifact, bool) {
 	if gitRepo.Status.ObservedGeneration != gitRepo.Generation || gitRepo.Status.Artifact == nil {
 		return Artifact{}, false
 	}

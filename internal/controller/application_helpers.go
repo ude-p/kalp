@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -16,7 +17,6 @@ import (
 
 	"github.com/ude-p/kalp/api/v1alpha1"
 	"github.com/ude-p/kalp/internal/keyring"
-	sh "github.com/ude-p/kalp/internal/shared"
 )
 
 func (r *ApplicationReconciler) loadPrivateKey(ctx context.Context, app *v1alpha1.Application) (string, error) {
@@ -51,11 +51,31 @@ func (r *ApplicationReconciler) loadPrivateKey(ctx context.Context, app *v1alpha
 // repositoryName derives the GitRepository name from a repository URL and
 // branch, so that the same repository always maps to the same object.
 func repositoryName(rawURL, branch string) (string, error) {
-	normalized, err := sh.NormalizeRepository(rawURL)
-	if err != nil {
-		return "", err
+	value := strings.TrimSpace(rawURL)
+
+	if rest, ok := strings.CutPrefix(value, "git@"); ok {
+		host, path, ok := strings.Cut(rest, ":")
+		if !ok {
+			return "", fmt.Errorf("invalid repository URL %q", rawURL)
+		}
+		value = "https://" + host + "/" + path
 	}
 
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Host == "" {
+		parsed, err = url.Parse("https://" + value)
+	}
+	if err != nil || parsed.Host == "" {
+		return "", fmt.Errorf("invalid repository URL %q", rawURL)
+	}
+
+	host := strings.ToLower(parsed.Host)
+	path := strings.TrimSuffix(strings.TrimSuffix(parsed.Path, "/"), ".git")
+	if host == "github.com" || host == "gitlab.com" || host == "bitbucket.org" {
+		path = strings.ToLower(path)
+	}
+
+	normalized := "https://" + host + path
 	sum := sha256.Sum256([]byte(normalized + "\n" + strings.TrimSpace(branch)))
 	return "kalp-" + hex.EncodeToString(sum[:])[:10], nil
 }

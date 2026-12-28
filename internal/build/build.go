@@ -1,9 +1,10 @@
-package controller
+package build
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -13,10 +14,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/ude-p/kalp/api/v1alpha1"
+	"github.com/ude-p/kalp/internal/artifact"
 	sh "github.com/ude-p/kalp/internal/shared"
 )
 
@@ -39,13 +42,50 @@ const (
 	`
 )
 
-func (r *ApplicationReconciler) reconcileBuild(
-	ctx context.Context,
+type Build struct {
+	client client.Client
+	scheme *runtime.Scheme
+	app    *v1alpha1.Application
+}
+
+func New(
+	c client.Client,
+	scheme *runtime.Scheme,
 	app *v1alpha1.Application,
-	art Artifact,
-	buildHash string,
-	hasDockerfile bool,
+) *Build {
+	return &Build{
+		client: c,
+		scheme: scheme,
+		app:    app,
+	}
+}
+
+func (b *Build) Validate(snapshot artifact.Snapshot) error {
+	if snapshot.BuildHash == b.app.Status.BuildHash {
+		return nil
+	}
+	if snapshot.BuildHash == "" {
+		return errors.New("build hash is required")
+	}
+	if b.app.Spec.Registry == "" {
+		return errors.New("application registry is required for builds")
+	}
+	return nil
+}
+
+func (b *Build) Reconcile(
+	ctx context.Context,
+	art artifact.Artifact,
+	snapshot artifact.Snapshot,
 ) (bool, error) {
+	if snapshot.BuildHash == b.app.Status.BuildHash {
+		return false, nil
+	}
+
+	app := b.app
+	buildHash := snapshot.BuildHash
+	hasDockerfile := snapshot.HasDockerfile
+
 	registry := strings.TrimRight(app.Spec.Registry, "/")
 	targetImage := registry + "/" + app.Name + ":" + buildHash
 	cacheImage := registry + "/" + app.Name + "-cache"
@@ -55,7 +95,7 @@ func (r *ApplicationReconciler) reconcileBuild(
 	optional := true
 
 	var jobs batchv1.JobList
-	if err := r.List(ctx, &jobs, client.InNamespace(app.Namespace)); err != nil {
+	if err := b.client.List(ctx, &jobs, client.InNamespace(app.Namespace)); err != nil {
 		return false, err
 	}
 	waiting := false
@@ -87,7 +127,7 @@ func (r *ApplicationReconciler) reconcileBuild(
 			continue
 		}
 
-		if err := r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
+		if err := b.client.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
 			if !apierrors.IsNotFound(err) {
 				return false, fmt.Errorf("cancel build job %q: %w", job.Name, err)
 			}
@@ -96,7 +136,7 @@ func (r *ApplicationReconciler) reconcileBuild(
 		waiting = true
 	}
 	if waiting {
-		return false, nil
+		return true, nil
 	}
 
 	podSpec := corev1.PodSpec{
@@ -238,21 +278,22 @@ func (r *ApplicationReconciler) reconcileBuild(
 			},
 		},
 	}
-	if err := controllerutil.SetControllerReference(app, job, r.Scheme); err != nil {
+	if err := controllerutil.SetControllerReference(app, job, b.scheme); err != nil {
 		return false, err
 	}
-	if err := r.Create(ctx, job); err != nil {
+	if err := b.client.Create(ctx, job); err != nil {
 		if apierrors.IsAlreadyExists(err) {
-			return true, nil
+			return false, nil
 		}
 		return false, err
 	}
-	return true, nil
+	return false, nil
 }
 
-func (r *ApplicationReconciler) observeBuild(ctx context.Context, app *v1alpha1.Application) (bool, error) {
+func (b *Build) Observe(ctx context.Context) (bool, error) {
+	app := b.app
 	var jobs batchv1.JobList
-	if err := r.List(ctx, &jobs, client.InNamespace(app.Namespace)); err != nil {
+	if err := b.client.List(ctx, &jobs, client.InNamespace(app.Namespace)); err != nil {
 		return false, err
 	}
 
@@ -281,14 +322,8 @@ func (r *ApplicationReconciler) observeBuild(ctx context.Context, app *v1alpha1.
 	return true, nil
 }
 
-func emptyDirVolume(name string) corev1.Volume {
-	return corev1.Volume{
-		Name:     name,
-		EmptyDir: &corev1.EmptyDirVolumeSource{},
-	}
-}
-
-func (r *ApplicationReconciler) syncBuildImages(ctx context.Context, app *v1alpha1.Application) error {
+func (b *Build) SyncImages(ctx context.Context) error {
+	app := b.app
 	if app.Status.BuildHash == "" {
 		return nil
 	}
@@ -301,7 +336,7 @@ func (r *ApplicationReconciler) syncBuildImages(ctx context.Context, app *v1alph
 	}
 
 	var deployments appsv1.DeploymentList
-	if err := r.List(ctx, &deployments, client.InNamespace(app.Namespace), selector); err != nil {
+	if err := b.client.List(ctx, &deployments, client.InNamespace(app.Namespace), selector); err != nil {
 		return err
 	}
 	for i := range deployments.Items {
@@ -315,13 +350,13 @@ func (r *ApplicationReconciler) syncBuildImages(ctx context.Context, app *v1alph
 		if !changed {
 			continue
 		}
-		if err := r.Patch(ctx, deployment, client.MergeFrom(before)); err != nil {
+		if err := b.client.Patch(ctx, deployment, client.MergeFrom(before)); err != nil {
 			return fmt.Errorf("update deployment %q image: %w", deployment.Name, err)
 		}
 	}
 
 	var statefulSets appsv1.StatefulSetList
-	if err := r.List(ctx, &statefulSets, client.InNamespace(app.Namespace), selector); err != nil {
+	if err := b.client.List(ctx, &statefulSets, client.InNamespace(app.Namespace), selector); err != nil {
 		return err
 	}
 	for i := range statefulSets.Items {
@@ -335,14 +370,14 @@ func (r *ApplicationReconciler) syncBuildImages(ctx context.Context, app *v1alph
 		if !changed {
 			continue
 		}
-		if err := r.Patch(ctx, statefulSet, client.MergeFrom(before)); err != nil {
+		if err := b.client.Patch(ctx, statefulSet, client.MergeFrom(before)); err != nil {
 			return fmt.Errorf("update statefulset %q image: %w", statefulSet.Name, err)
 		}
 	}
 
 	desiredBuildID := sh.BuildID(app.Status.BuildHash)
 	var jobs batchv1.JobList
-	if err := r.List(ctx, &jobs, client.InNamespace(app.Namespace), selector); err != nil {
+	if err := b.client.List(ctx, &jobs, client.InNamespace(app.Namespace), selector); err != nil {
 		return err
 	}
 	for i := range jobs.Items {
@@ -358,7 +393,7 @@ func (r *ApplicationReconciler) syncBuildImages(ctx context.Context, app *v1alph
 		}
 
 		newJob := &batchv1.Job{}
-		newJob.Name = workloadJobName(app.Name, workloadName, configVersion, desiredBuildID)
+		newJob.Name = sh.WorkloadJobName(app.Name, workloadName, configVersion, desiredBuildID)
 		newJob.Namespace = app.Namespace
 		newJob.Labels = maps.Clone(job.Labels)
 		newJob.Labels[sh.LabelBuildID] = desiredBuildID
@@ -379,18 +414,25 @@ func (r *ApplicationReconciler) syncBuildImages(ctx context.Context, app *v1alph
 			return fmt.Errorf("job %q: container %q not found", job.Name, workloadName)
 		}
 
-		if err := controllerutil.SetControllerReference(app, newJob, r.Scheme); err != nil {
+		if err := controllerutil.SetControllerReference(app, newJob, b.scheme); err != nil {
 			return err
 		}
-		if err := r.Create(ctx, newJob); err != nil && !apierrors.IsAlreadyExists(err) {
+		if err := b.client.Create(ctx, newJob); err != nil && !apierrors.IsAlreadyExists(err) {
 			return fmt.Errorf("create job %q: %w", newJob.Name, err)
 		}
-		if err := r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil && !apierrors.IsNotFound(err) {
+		if err := b.client.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete old job %q: %w", job.Name, err)
 		}
 	}
 
 	return nil
+}
+
+func emptyDirVolume(name string) corev1.Volume {
+	return corev1.Volume{
+		Name:     name,
+		EmptyDir: &corev1.EmptyDirVolumeSource{},
+	}
 }
 
 func setContainerImage(containers []corev1.Container, name, image string) (bool, bool) {

@@ -3,40 +3,76 @@ package controller
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	"github.com/fluxcd/pkg/apis/meta"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	"github.com/ude-p/kalp/api/v1alpha1"
+	"github.com/ude-p/kalp/internal/application"
+	"github.com/ude-p/kalp/internal/artifact"
+	"github.com/ude-p/kalp/internal/build"
+	"github.com/ude-p/kalp/internal/manifest"
+	sh "github.com/ude-p/kalp/internal/shared"
 )
 
 const (
-	fluxInterval   = time.Minute
-	conditionReady = "Ready"
+	fluxInterval           = time.Minute
+	conditionReady         = sh.ConditionReady
+	conditionDriftDetected = sh.ConditionDriftDetected
 )
 
 type ApplicationReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+
+	reader            client.Reader
+	mapper            apimeta.RESTMapper
+
+	mu      sync.Mutex
+	pending map[types.NamespacedName]map[resourceKey]struct{}
 }
 
+// Reconcile drives one Application toward its desired state.
+//
+// The flow is:
+//  1. Fetch the Application. If it is gone, stop.
+//  2. Observe completed build Jobs and load the private key.
+//  3. Sync workload images. If a build changed, update status.
+//  4. Create or update the Flux GitRepository and Kustomization.
+//  5. Wait for a ready artifact.
+//  6. If the artifact revision changed, fetch and validate the bundle, apply
+//     configuration when the configuration hash changed, start a build when the
+//     build hash changed, and record the processed revision.
 func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	app := &v1alpha1.Application{}
 	if err := r.Get(ctx, req.NamespacedName, app); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	buildChanged, err := r.observeBuild(ctx, app)
+	if err := r.checkPendingDrift(ctx, app); err != nil {
+		return ctrl.Result{}, err
+	}
+	driftDetected := apimeta.IsStatusConditionTrue(app.Status.Conditions, conditionDriftDetected)
+
+	buildComponent := build.New(r.Client, r.Scheme, app)
+	buildChanged, err := buildComponent.Observe(ctx)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -52,7 +88,7 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 	}
 
-	if err := r.syncBuildImages(ctx, app); err != nil {
+	if err := buildComponent.SyncImages(ctx); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -82,55 +118,82 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
-	art, ok := readyArtifact(gitRepo)
-	if !ok {
-		klog.InfoS("waiting for artifact", "gitRepository", gitRepo.Name)
-		return ctrl.Result{}, nil
-	}
-	if app.Status.ProcessedRevision != art.Revision {
-		source, err := art.Fetch(ctx)
+	manifestComponent := manifest.New(r.Client, r.Scheme, r.mapper)
+	art, ok := artifact.Ready(gitRepo)
+	newRevision := ok && app.Status.ProcessedRevision != art.Revision
+	repairDrift := ok && driftDetected
+
+	var snapshot artifact.Snapshot
+	statusChanged := false
+	if newRevision || repairDrift {
+		snapshot, err = art.Fetch(ctx)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 
-		klog.InfoS("fetched artifact", "gitRepository", gitRepo.Name, "revision", art.Revision)
-		configChanged := false
-		if source.ConfigHash != app.Status.ConfigHash {
-			configBuildHash := source.BuildHash
-			if app.Status.BuildHash != "" {
-				configBuildHash = app.Status.BuildHash
+		workloadComponent := application.New(r.Client, r.reader, r.Scheme, app)
+		if err := workloadComponent.Validate(snapshot, privateKey); err != nil {
+			if configErr, ok := errors.AsType[*application.Error](err); ok {
+				return r.fail(ctx, app, configErr.Reason, configErr.Err)
 			}
-			applied, err := r.reconcileConfig(ctx, app, source, privateKey, configBuildHash)
-			if err != nil {
-				return ctrl.Result{}, err
-			}
-			if !applied {
-				return ctrl.Result{}, nil
-			}
-			app.Status.ConfigHash = source.ConfigHash
-			configChanged = true
-		}
-		if source.BuildHash != app.Status.BuildHash {
-			started, err := r.reconcileBuild(ctx, app, art, source.BuildHash, source.HasDockerfile)
-			if err != nil {
-				return ctrl.Result{}, err
-			}
-			if !started {
-				if configChanged {
-					if err := r.Status().Update(ctx, app); err != nil {
-						return ctrl.Result{}, err
-					}
-				}
-				return ctrl.Result{}, nil
-			}
-		}
-		app.Status.ProcessedRevision = art.Revision
-		if err := r.Status().Update(ctx, app); err != nil {
 			return ctrl.Result{}, err
+		}
+		if newRevision {
+			if err := manifestComponent.Validate(app.Namespace, snapshot.ManifestFiles); err != nil {
+				return ctrl.Result{}, err
+			}
+			if err := buildComponent.Validate(snapshot); err != nil {
+				return r.fail(ctx, app, "InvalidBuild", err)
+			}
+			klog.InfoS("fetched artifact", "gitRepository", gitRepo.Name, "revision", art.Revision)
+		}
+
+		statusChanged, err = workloadComponent.Reconcile(ctx, snapshot, driftDetected)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	manifestFiles := snapshot.ManifestFiles
+	if !newRevision {
+		manifestFiles = nil
+	}
+	manifestChanged, err := manifestComponent.Reconcile(ctx, app, gitRepo, manifestFiles)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	statusChanged = statusChanged || manifestChanged
+
+	if !ok {
+		klog.InfoS("waiting for artifact", "gitRepository", gitRepo.Name)
+		return ctrl.Result{}, nil
+	}
+	if !newRevision {
+		if statusChanged {
+			if err := r.Status().Update(ctx, app); err != nil {
+				return ctrl.Result{}, err
+			}
 		}
 		return ctrl.Result{}, nil
 	}
 
+	waiting, err := buildComponent.Reconcile(ctx, art, snapshot)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if waiting {
+		if statusChanged {
+			if err := r.Status().Update(ctx, app); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		return ctrl.Result{}, nil
+	}
+
+	app.Status.ProcessedRevision = art.Revision
+	if err := r.Status().Update(ctx, app); err != nil {
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -151,9 +214,32 @@ func (r *ApplicationReconciler) fail(ctx context.Context, app *v1alpha1.Applicat
 }
 
 func (r *ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	if r.reader == nil {
+		r.reader = mgr.GetAPIReader()
+	}
+	if r.mapper == nil {
+		r.mapper = mgr.GetRESTMapper()
+	}
+	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Application{}).
 		Owns(&sourcev1.GitRepository{}).
-		Owns(&batchv1.Job{}).
-		Complete(r)
+		Owns(&kustomizev1.Kustomization{})
+
+	for _, object := range []client.Object{
+		&corev1.ConfigMap{},
+		&corev1.Secret{},
+		&corev1.PersistentVolumeClaim{},
+		&appsv1.Deployment{},
+		&appsv1.StatefulSet{},
+		&batchv1.Job{},
+		&corev1.Service{},
+		&networkingv1.Ingress{},
+	} {
+		controllerBuilder = controllerBuilder.Watches(
+			object,
+			handler.EnqueueRequestsFromMapFunc(r.enqueueResource),
+		)
+	}
+
+	return controllerBuilder.Complete(r)
 }

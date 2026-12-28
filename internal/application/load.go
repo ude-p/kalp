@@ -1,4 +1,4 @@
-package model
+package application
 
 import (
 	"bytes"
@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -16,8 +15,6 @@ const (
 	FileName = "kalp.yaml"
 	// SecretsFile holds encrypted secrets, decrypted later by the controller.
 	SecretsFile = "secrets.enc.yaml"
-	// manifestsDir holds plain Kubernetes manifests Kalp does not model.
-	manifestsDir = "manifests/"
 )
 
 // SecretGroups holds the encrypted secrets, grouped by application section.
@@ -25,22 +22,21 @@ type SecretGroups map[string]map[string]string
 
 // Load fills the bundle from the artifact files. Unknown files are rejected, so
 // a misspelled filename fails instead of being silently ignored.
-func (b *Bundle) Load(files map[string][]byte) error {
+func (b *Bundle) Load(configFiles map[string][]byte) error {
 	b.App = nil
 	b.Secrets = nil
-	b.Manifests = map[string][]byte{}
 
 	var errs []error
 	found := false
 
-	names := make([]string, 0, len(files))
-	for name := range files {
+	names := make([]string, 0, len(configFiles))
+	for name := range configFiles {
 		names = append(names, name)
 	}
 	slices.Sort(names)
 
 	for _, name := range names {
-		data := files[name]
+		data := configFiles[name]
 		switch {
 		case name == FileName:
 			found = true
@@ -51,8 +47,6 @@ func (b *Bundle) Load(files map[string][]byte) error {
 			if err := b.loadSecrets(data); err != nil {
 				errs = append(errs, err)
 			}
-		case strings.HasPrefix(name, manifestsDir):
-			b.Manifests[strings.TrimPrefix(name, manifestsDir)] = data
 		default:
 			errs = append(errs, fmt.Errorf("unexpected file %q in .kalp", name))
 		}

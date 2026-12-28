@@ -1,13 +1,9 @@
-package model
+package application
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
-
-	"gopkg.in/yaml.v3"
 )
 
 // Defaults for omitted workload fields.
@@ -16,8 +12,8 @@ const (
 	DefaultReplicas     = 1
 )
 
-// Validate checks the application, overrides, secrets, and manifests.
-func (b *Bundle) Validate(environment string) error {
+// Validate checks the application, overrides, and secrets.
+func (b *Bundle) Validate() error {
 	if b.App == nil {
 		return errors.New("application is not loaded")
 	}
@@ -25,7 +21,6 @@ func (b *Bundle) Validate(environment string) error {
 	errs := b.validateApp()
 	errs = append(errs, b.validateOverrides()...)
 	errs = append(errs, b.validateSecrets()...)
-	errs = append(errs, b.validateManifests(environment)...)
 
 	return errors.Join(errs...)
 }
@@ -104,7 +99,7 @@ func (b *Bundle) validateOverrides() []error {
 	return errs
 }
 
-func (b *Bundle) validateWorkload(name string, workload Workload, volumes map[string]string, configs map[string]Config) []error {
+func (b *Bundle) validateWorkload(name string, workload WorkloadSpec, volumes map[string]string, configs map[string]ConfigValues) []error {
 	var errs []error
 
 	if name == "" {
@@ -184,7 +179,7 @@ func (b *Bundle) validateVolumes(volumes map[string]string) []error {
 	return errs
 }
 
-func (b *Bundle) validateConfigs(configs map[string]Config) []error {
+func (b *Bundle) validateConfigs(configs map[string]ConfigValues) []error {
 	var errs []error
 
 	names := make([]string, 0, len(configs))
@@ -214,82 +209,6 @@ func (b *Bundle) validateSecrets() []error {
 	for _, name := range names {
 		if name == "" {
 			errs = append(errs, errors.New("secret group name must not be empty"))
-		}
-	}
-
-	return errs
-}
-
-func (b *Bundle) validateManifests(environment string) []error {
-	var errs []error
-
-	names := make([]string, 0, len(b.Manifests))
-	for name := range b.Manifests {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-
-	for _, name := range names {
-		decoder := yaml.NewDecoder(bytes.NewReader(b.Manifests[name]))
-
-		for {
-			var document yaml.Node
-			err := decoder.Decode(&document)
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			if err != nil {
-				errs = append(errs, fmt.Errorf("manifests/%s: %v", name, err))
-				break
-			}
-
-			node := &document
-			if node.Kind == yaml.DocumentNode {
-				if len(node.Content) == 0 {
-					continue
-				}
-				node = node.Content[0]
-			}
-			if node.Kind == 0 || (node.Kind == yaml.ScalarNode && node.Tag == "!!null") {
-				continue
-			}
-			if node.Kind != yaml.MappingNode {
-				errs = append(errs, fmt.Errorf("manifests/%s: document is not an object", name))
-				continue
-			}
-
-			var metadata *yaml.Node
-			for i := 0; i+1 < len(node.Content); i += 2 {
-				if node.Content[i].Value == "metadata" {
-					metadata = node.Content[i+1]
-					break
-				}
-			}
-			if metadata == nil || metadata.Kind == 0 || (metadata.Kind == yaml.ScalarNode && metadata.Tag == "!!null") {
-				continue
-			}
-			if metadata.Kind != yaml.MappingNode {
-				errs = append(errs, fmt.Errorf("manifests/%s: metadata is not an object", name))
-				continue
-			}
-
-			var namespace *yaml.Node
-			for i := 0; i+1 < len(metadata.Content); i += 2 {
-				if metadata.Content[i].Value == "namespace" {
-					namespace = metadata.Content[i+1]
-					break
-				}
-			}
-			if namespace == nil || namespace.Kind == 0 || (namespace.Kind == yaml.ScalarNode && namespace.Tag == "!!null") {
-				continue
-			}
-			if namespace.Kind != yaml.ScalarNode {
-				errs = append(errs, fmt.Errorf("manifests/%s: metadata.namespace is not a string", name))
-				continue
-			}
-			if namespace.Value != environment {
-				errs = append(errs, fmt.Errorf("manifests/%s: namespace %q does not match environment %q", name, namespace.Value, environment))
-			}
 		}
 	}
 

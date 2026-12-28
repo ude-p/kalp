@@ -1,26 +1,25 @@
-// Package model holds the application model read from a repository's .kalp
+// Package application holds the application configuration read from a repository's .kalp
 // directory, before it is translated into Kubernetes objects.
-package model
+package application
 
 import "maps"
 
 // App is the content of one .kalp file.
 type App struct {
-	Workload  map[string]Workload    `yaml:"workload"`
-	Volume    map[string]string      `yaml:"volume,omitempty"`
-	Config    map[string]Config      `yaml:"config,omitempty"`
-	Overrides map[string]Environment `yaml:"overrides,omitempty"`
+	Workload  map[string]WorkloadSpec    `yaml:"workload"`
+	Volume    map[string]string          `yaml:"volume,omitempty"`
+	Config    map[string]ConfigValues    `yaml:"config,omitempty"`
+	Overrides map[string]Environment     `yaml:"overrides,omitempty"`
 }
 
 // Bundle is the content of a repository's .kalp directory.
 type Bundle struct {
-	App       *App
-	Secrets   SecretGroups
-	Manifests map[string][]byte
+	App     *App
+	Secrets SecretGroups
 }
 
-// Workload is one deployable part of the application.
-type Workload struct {
+// WorkloadSpec is one deployable part of the application.
+type WorkloadSpec struct {
 	Type     *WorkloadType     `yaml:"type,omitempty"`
 	Image    *string           `yaml:"image,omitempty"`
 	Replicas *int              `yaml:"replicas,omitempty"`
@@ -37,7 +36,7 @@ type Workload struct {
 }
 
 // ReplicaCount returns the requested replicas or the default.
-func (w Workload) ReplicaCount() int {
+func (w WorkloadSpec) ReplicaCount() int {
 	if w.Replicas == nil {
 		return DefaultReplicas
 	}
@@ -45,7 +44,7 @@ func (w Workload) ReplicaCount() int {
 }
 
 // EffectiveType returns the workload type or the default.
-func (w Workload) EffectiveType() WorkloadType {
+func (w WorkloadSpec) EffectiveType() WorkloadType {
 	if w.Type != nil && *w.Type != "" {
 		return *w.Type
 	}
@@ -63,12 +62,12 @@ const (
 
 // Environment is the part of an App an override replaces.
 type Environment struct {
-	Workload map[string]Workload `yaml:"workload,omitempty"`
-	Volume   map[string]string   `yaml:"volume,omitempty"`
-	Config   map[string]Config   `yaml:"config,omitempty"`
+	Workload map[string]WorkloadSpec `yaml:"workload,omitempty"`
+	Volume   map[string]string       `yaml:"volume,omitempty"`
+	Config   map[string]ConfigValues `yaml:"config,omitempty"`
 }
 
-func mergeWorkload(base, override Workload) Workload {
+func mergeWorkload(base, override WorkloadSpec) WorkloadSpec {
 	merged := base
 
 	if override.Type != nil {
@@ -121,8 +120,8 @@ func mergeStringMap(base, override map[string]string) map[string]string {
 	return merged
 }
 
-func mergeConfig(base, override map[string]Config) map[string]Config {
-	merged := make(map[string]Config, len(base)+len(override))
+func mergeConfig(base, override map[string]ConfigValues) map[string]ConfigValues {
+	merged := make(map[string]ConfigValues, len(base)+len(override))
 	maps.Copy(merged, base)
 	for name, config := range override {
 		if baseConfig, ok := merged[name]; ok {
@@ -157,7 +156,7 @@ func (b *Bundle) Resolve(environment string) *App {
 		resolved.Config = mergeConfig(resolved.Config, override.Config)
 	}
 	if len(override.Workload) > 0 && resolved.Workload == nil {
-		resolved.Workload = map[string]Workload{}
+		resolved.Workload = map[string]WorkloadSpec{}
 	}
 	for name, workload := range override.Workload {
 		if base, ok := resolved.Workload[name]; ok {
@@ -170,8 +169,8 @@ func (b *Bundle) Resolve(environment string) *App {
 	return resolved
 }
 
-// Config is a set of values rendered into a ConfigMap.
-type Config map[string]string
+// ConfigValues is a set of values rendered into a ConfigMap.
+type ConfigValues map[string]string
 
 // Route is an incoming host and port for a workload.
 type Route struct {

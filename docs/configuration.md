@@ -43,9 +43,9 @@ Kalp copies this name to `GitRepository.spec.secretRef`. The Secret must exist i
 └── manifests/
 ```
 
-`kalp.yaml` is required. `secrets.enc.yaml` and `manifests/` are optional. Kalp rejects unexpected files inside `.kalp/`.
+`kalp.yaml` is required. `secrets.enc.yaml` and `manifests/` are optional. Kalp rejects unexpected non-manifest files inside `.kalp/`.
 
-Changes inside `.kalp/` change the configuration hash. Changes outside `.kalp/` change the build hash.
+Changes to `kalp.yaml` or `secrets.enc.yaml` change the configuration hash. Changes under `manifests/` are reconciled by Flux from the same `GitRepository`. Changes outside `.kalp/` change the build hash.
 
 ## `kalp.yaml`
 
@@ -158,16 +158,24 @@ See [Secrets](secrets.md) for key creation, encryption, and decryption.
 
 Files under `manifests/` contain raw Kubernetes YAML. A file can contain multiple documents. Every document must be an object.
 
-Kalp applies each document with server-side apply and records `kalp` as the field manager.
+Kalp validates the files and manages an owned Flux `Kustomization` for them. Flux applies, prunes, and corrects drift for the manifests. The Flux `kustomize-controller` must be installed in the cluster.
 
-The controller applies these rules:
+Kalp validates these rules:
 
-- A namespaced object with no `metadata.namespace` receives the Application namespace.
+- Every document must be an object.
+- Every object must be namespaced. Kalp rejects cluster-scoped objects.
 - If a manifest sets `metadata.namespace`, it must match the Application namespace.
-- A namespaced object in the Application namespace receives an owner reference to the Application.
-- Cluster-scoped objects and objects in other namespaces do not receive an owner reference.
+- If `metadata.namespace` is empty, Flux uses the Application namespace through `targetNamespace`.
 
-Kalp does not add configuration labels to raw manifests and does not track them for pruning. Kubernetes garbage collection removes owned objects when the Application is deleted.
+Kalp creates one Flux `Kustomization` named `kalp-<application>` with:
+
+- source reference to the Application's `GitRepository`
+- path `./.kalp/manifests`
+- target namespace set to the Application namespace
+- `prune: true`
+- one-minute interval
+
+Flux prunes manifests that were removed from Git and corrects drift during reconciliation. Raw manifests do not receive Kalp labels or `kalp.io/applied-hash`.
 
 ## Resource names
 
@@ -178,6 +186,7 @@ Kalp does not add configuration labels to raw manifests and does not track them 
 - Workload Job: `kalp-job-<hash>`
 - Build Job: `kalp-build-<hash>`
 - Built image: `<registry>/<application>:<build hash>`
+- Flux Kustomization: `kalp-<application>`
 
 Kalp removes generated configuration resources when their `kalp.io/config-hash` label differs from the current configuration hash.
 
@@ -192,6 +201,7 @@ Kalp validates the bundle before it applies resources:
 - Every referenced volume, configuration group, and secret group must exist.
 - Volume names and sizes must not be empty.
 - Raw manifest documents must be objects.
+- Raw manifests must be namespaced resources. Cluster-scoped resources are rejected.
 - A raw manifest that sets `metadata.namespace` must use the Application namespace.
 
 ## Complete example

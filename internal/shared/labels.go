@@ -10,7 +10,8 @@ const (
 	LabelComponent   = "kalp.io/component"
 	LabelBuildID     = "kalp.io/build-id"
 
-	AnnotationBuildHash = "kalp.io/build-hash"
+	AnnotationBuildHash   = "kalp.io/build-hash"
+	AnnotationAppliedHash = "kalp.io/applied-hash"
 
 	ManagedByConfig   = "config"
 	ComponentWorkload = "workload"

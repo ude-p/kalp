@@ -122,6 +122,8 @@ spec:
                 x-kubernetes-list-type: map
               configHash:
                 type: string
+              hasManifests:
+                type: boolean
               processedRevision:
                 type: string
               readyReplicas:

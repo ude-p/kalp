@@ -1,6 +1,6 @@
 # Kalp
 
-Kalp is a Kubernetes controller for deploying applications from Git repositories. It uses Flux to fetch source artifacts, reads the `.kalp` configuration, applies Kubernetes resources, builds container images, and exposes an API for application secrets and logs.
+Kalp is a Kubernetes controller for deploying applications from Git repositories. It uses Flux to fetch source artifacts and apply raw manifests, reads the `.kalp` configuration, applies generated Kubernetes resources, builds container images, and exposes an API for application secrets and logs.
 
 ## Features
 
@@ -8,7 +8,7 @@ Kalp is a Kubernetes controller for deploying applications from Git repositories
 - Builds with BuildKit when the repository contains a `Dockerfile`, or with Cloud Native Buildpacks otherwise.
 - Uses registry-backed build caches.
 - Applies ConfigMaps, Secrets, PVCs, Deployments, StatefulSets, Jobs, Services, and Ingresses from `.kalp/kalp.yaml`.
-- Applies raw Kubernetes manifests from `.kalp/manifests/` with server-side apply.
+- Delegates raw Kubernetes manifests in `.kalp/manifests/` to a Flux `Kustomization`.
 - Supports SOPS-encrypted secrets in `.kalp/secrets.enc.yaml` and decrypts them with the Application private key.
 - Queries Fluent Bit and Loki logs through the Kalp API.
 - Uses leader election so only one controller replica reconciles resources.
@@ -25,7 +25,10 @@ Flux source-controller
 ApplicationReconciler
         |
         +--> Config pipeline
-        |      .kalp files -> Kubernetes resources
+        |      .kalp/kalp.yaml and secrets -> generated resources
+        |
+        +--> Manifest reconciliation
+        |      .kalp/manifests -> Flux Kustomization
         |
         +--> Build pipeline
         |      source artifact -> container image
@@ -45,29 +48,32 @@ API server (:8090)
 | --- | --- |
 | Source reconciliation | Creates and updates the Flux `GitRepository` for the Application repository. |
 | Artifact inspection | Downloads the Flux artifact, verifies its digest, and calculates the configuration and build hashes. |
-| Config pipeline | Turns `.kalp` files into Kubernetes resources. |
+| Config pipeline | Turns `.kalp/kalp.yaml` and decrypted secrets into generated Kubernetes resources. |
+| Manifest reconciliation | Validates `.kalp/manifests` and manages a Flux `Kustomization` for them. |
 | Build pipeline | Creates build Jobs that push application images to the configured registry. |
 | Image sync | Updates workload images after a build succeeds. |
 | API server | Creates application namespaces and keys, decrypts application secrets, and serves logs. |
 
 ### Reconciliation flow
 
+See [Controller](docs/controller.md) for the full reconcile flow.
+
 1. The controller checks completed build Jobs and records the latest successful build hash in Application status.
 2. It loads the Application private key when the key Secret exists.
 3. It updates workloads that use `kalp://build`. Deployments and StatefulSets receive the new image. Build-backed Jobs are replaced with a new Job for the new image.
-4. It creates or updates the Flux `GitRepository` and waits for a ready artifact.
-5. When the artifact revision differs from `status.processedRevision`, it downloads the artifact and calculates two hashes. The configuration hash covers files under `.kalp/`. The build hash covers regular files outside `.kalp/`, including the root `Dockerfile`.
+4. It creates or updates the Flux `GitRepository` and waits for a ready artifact. It also creates or updates an owned Flux `Kustomization` when raw manifests exist.
+5. When the artifact revision differs from `status.processedRevision`, it downloads the artifact and validates `.kalp/manifests`. The configuration hash covers `kalp.yaml` and `secrets.enc.yaml`. The build hash covers regular files outside `.kalp/`, including the root `Dockerfile`.
 6. If the configuration hash differs, it runs the config pipeline.
 7. If the build hash differs, it starts a build Job.
-8. It records the processed revision after the configuration pipeline completes and any required build Job starts.
+8. It records the processed revision after configuration, manifest, and build handling complete.
 
 ### Config pipeline
 
 1. Decrypts `.kalp/secrets.enc.yaml` with SOPS and the Application private key when the file exists.
-2. Loads `.kalp/kalp.yaml`, secret groups, and files under `.kalp/manifests/`. Unknown `.kalp` files are rejected.
-3. Validates workloads, volumes, configuration values, secrets, overrides, and manifests.
+2. Loads `.kalp/kalp.yaml` and secret groups. Unknown non-manifest `.kalp` files are rejected.
+3. Validates workloads, volumes, configuration values, secrets, and overrides.
 4. Resolves environment overrides from `spec.environment`.
-5. Applies ConfigMaps, Secrets, PVCs, raw manifests, Deployments, StatefulSets, Jobs, Services, and Ingresses.
+5. Applies ConfigMaps, Secrets, PVCs, Deployments, StatefulSets, Jobs, Services, and Ingresses.
 6. Deletes older config-managed resources whose configuration hash does not match the current hash.
 
 ### Build pipeline
@@ -81,9 +87,9 @@ API server (:8090)
 
 ### Resource ownership
 
-The Application owns its Flux `GitRepository`, build Jobs, key Secret, and generated Kubernetes resources. Kubernetes garbage collection removes owned resources when the Application is deleted.
+The Application owns its Flux `GitRepository`, Flux `Kustomization`, build Jobs, key Secret, and generated Kubernetes resources. Kubernetes garbage collection removes owned resources when the Application is deleted.
 
-Namespaced raw manifests receive an owner reference when they use the Application namespace. Cluster-scoped manifests and manifests in other namespaces do not.
+Flux applies, prunes, and corrects drift for raw manifests under `.kalp/manifests/`.
 
 The controller uses labels such as `kalp.io/application`, `kalp.io/workload`, `kalp.io/managed-by`, `kalp.io/config-hash`, `kalp.io/build-image`, `kalp.io/component`, and `kalp.io/build-id` to find and organize resources.
 

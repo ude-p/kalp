@@ -32,6 +32,7 @@ type ApplicationStatus struct {
 	ProcessedRevision string `json:"processedRevision,omitempty"`
 	ConfigHash        string `json:"configHash,omitempty"`
 	BuildHash         string `json:"buildHash,omitempty"`
+	HasManifests      bool   `json:"hasManifests,omitempty"`
 
 	// +listType=map
 	// +listMapKey=type
