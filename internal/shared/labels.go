@@ -7,6 +7,7 @@ const (
 	LabelManagedBy   = "kalp.io/managed-by"
 	LabelConfigHash  = "kalp.io/config-hash"
 	LabelBuildImage  = "kalp.io/build-image"
+	LabelBuildName   = "kalp.io/build-name"
 	LabelComponent   = "kalp.io/component"
 	LabelBuildID     = "kalp.io/build-id"
 

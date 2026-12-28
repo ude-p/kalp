@@ -124,6 +124,7 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	repairDrift := ok && driftDetected
 
 	var snapshot artifact.Snapshot
+	var buildUnits []application.BuildUnit
 	statusChanged := false
 	if newRevision || repairDrift {
 		snapshot, err = art.Fetch(ctx)
@@ -142,7 +143,11 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			if err := manifestComponent.Validate(app.Namespace, snapshot.ManifestFiles); err != nil {
 				return ctrl.Result{}, err
 			}
-			if err := buildComponent.Validate(snapshot); err != nil {
+			buildUnits, err = workloadComponent.BuildUnits()
+			if err != nil {
+				return r.fail(ctx, app, "InvalidBuild", err)
+			}
+			if err := buildComponent.Validate(snapshot, buildUnits); err != nil {
 				return r.fail(ctx, app, "InvalidBuild", err)
 			}
 			klog.InfoS("fetched artifact", "gitRepository", gitRepo.Name, "revision", art.Revision)
@@ -177,7 +182,7 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, nil
 	}
 
-	waiting, err := buildComponent.Reconcile(ctx, art, snapshot)
+	waiting, err := buildComponent.Reconcile(ctx, art, snapshot, buildUnits)
 	if err != nil {
 		return ctrl.Result{}, err
 	}

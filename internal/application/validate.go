@@ -106,8 +106,16 @@ func (b *Bundle) validateWorkload(name string, workload WorkloadSpec, volumes ma
 		errs = append(errs, errors.New("workload name must not be empty"))
 	}
 
-	if workload.Image == nil || *workload.Image == "" {
-		errs = append(errs, fmt.Errorf("workload %q: image is required", name))
+	if workload.Image == nil || workload.Image.URL == "" {
+		errs = append(errs, fmt.Errorf("workload %q: image.url is required", name))
+	}
+	if workload.Image != nil && workload.Image.URL != buildImageReference {
+		if workload.Image.Dockerfile != "" {
+			errs = append(errs, fmt.Errorf("workload %q: image.dockerfile is only allowed with %s", name, buildImageReference))
+		}
+		if workload.Image.Target != "" {
+			errs = append(errs, fmt.Errorf("workload %q: image.target is only allowed with %s", name, buildImageReference))
+		}
 	}
 
 	workloadType := workload.EffectiveType()

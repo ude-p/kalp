@@ -2,7 +2,13 @@
 // directory, before it is translated into Kubernetes objects.
 package application
 
-import "maps"
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+)
 
 // App is the content of one .kalp file.
 type App struct {
@@ -12,125 +18,68 @@ type App struct {
 	Overrides map[string]Environment     `yaml:"overrides,omitempty"`
 }
 
+func (a *App) BuildUnits(appName, registry string) ([]BuildUnit, error) {
+	units := map[string]BuildUnit{}
+
+	for _, workload := range a.Workload {
+		if !isBuiltImage(workload) {
+			continue
+		}
+		if registry == "" {
+			return nil, errors.New("registry is required for kalp://build workloads")
+		}
+
+		dockerfile := "Dockerfile"
+		target := ""
+		if workload.Image.Dockerfile != "" {
+			dockerfile = workload.Image.Dockerfile
+		}
+		if workload.Image.Target != "" {
+			target = workload.Image.Target
+		}
+		dockerfile = strings.TrimPrefix(strings.TrimSpace(dockerfile), "./")
+		if dockerfile == "" {
+			dockerfile = "Dockerfile"
+		}
+		target = strings.TrimSpace(target)
+
+		name := target
+		if name == "" {
+			name = "default"
+		}
+
+		repository := strings.TrimRight(registry, "/") + "/" + appName
+		if name != "default" {
+			repository += "-" + name
+		}
+
+		unit := BuildUnit{
+			Name:            name,
+			Dockerfile:      dockerfile,
+			Target:          target,
+			ImageRepository: repository,
+		}
+		if existing, ok := units[name]; ok {
+			if existing.Dockerfile != unit.Dockerfile || existing.Target != unit.Target {
+				return nil, fmt.Errorf("build %q has conflicting definitions", name)
+			}
+			continue
+		}
+		units[name] = unit
+	}
+
+	names := slices.Sorted(maps.Keys(units))
+	result := make([]BuildUnit, 0, len(names))
+	for _, name := range names {
+		result = append(result, units[name])
+	}
+	return result, nil
+}
+
 // Bundle is the content of a repository's .kalp directory.
 type Bundle struct {
 	App     *App
 	Secrets SecretGroups
-}
-
-// WorkloadSpec is one deployable part of the application.
-type WorkloadSpec struct {
-	Type     *WorkloadType     `yaml:"type,omitempty"`
-	Image    *string           `yaml:"image,omitempty"`
-	Replicas *int              `yaml:"replicas,omitempty"`
-	CPU      *string           `yaml:"cpu,omitempty"`
-	Memory   *string           `yaml:"memory,omitempty"`
-	Ports    []int             `yaml:"ports,omitempty"`
-	Env      map[string]string `yaml:"env,omitempty"`
-	Config   []string          `yaml:"config,omitempty"`
-	Command  []string          `yaml:"command,omitempty"`
-	Args     []string          `yaml:"args,omitempty"`
-	Mounts   map[string]string `yaml:"mounts,omitempty"`
-	Secrets  []string          `yaml:"secrets,omitempty"`
-	Routes   []Route           `yaml:"routes,omitempty"`
-}
-
-// ReplicaCount returns the requested replicas or the default.
-func (w WorkloadSpec) ReplicaCount() int {
-	if w.Replicas == nil {
-		return DefaultReplicas
-	}
-	return *w.Replicas
-}
-
-// EffectiveType returns the workload type or the default.
-func (w WorkloadSpec) EffectiveType() WorkloadType {
-	if w.Type != nil && *w.Type != "" {
-		return *w.Type
-	}
-	return DefaultWorkloadType
-}
-
-// WorkloadType is the Kubernetes object a workload runs as.
-type WorkloadType string
-
-const (
-	DeploymentWorkload  WorkloadType = "deployment"
-	StatefulSetWorkload WorkloadType = "stateful"
-	JobWorkload         WorkloadType = "job"
-)
-
-// Environment is the part of an App an override replaces.
-type Environment struct {
-	Workload map[string]WorkloadSpec `yaml:"workload,omitempty"`
-	Volume   map[string]string       `yaml:"volume,omitempty"`
-	Config   map[string]ConfigValues `yaml:"config,omitempty"`
-}
-
-func mergeWorkload(base, override WorkloadSpec) WorkloadSpec {
-	merged := base
-
-	if override.Type != nil {
-		merged.Type = override.Type
-	}
-	if override.Image != nil {
-		merged.Image = override.Image
-	}
-	if override.Replicas != nil {
-		merged.Replicas = override.Replicas
-	}
-	if override.CPU != nil {
-		merged.CPU = override.CPU
-	}
-	if override.Memory != nil {
-		merged.Memory = override.Memory
-	}
-	if override.Ports != nil {
-		merged.Ports = override.Ports
-	}
-	if override.Env != nil {
-		merged.Env = mergeStringMap(base.Env, override.Env)
-	}
-	if override.Config != nil {
-		merged.Config = override.Config
-	}
-	if override.Command != nil {
-		merged.Command = override.Command
-	}
-	if override.Args != nil {
-		merged.Args = override.Args
-	}
-	if override.Mounts != nil {
-		merged.Mounts = mergeStringMap(base.Mounts, override.Mounts)
-	}
-	if override.Secrets != nil {
-		merged.Secrets = override.Secrets
-	}
-	if override.Routes != nil {
-		merged.Routes = override.Routes
-	}
-
-	return merged
-}
-
-func mergeStringMap(base, override map[string]string) map[string]string {
-	merged := make(map[string]string, len(base)+len(override))
-	maps.Copy(merged, base)
-	maps.Copy(merged, override)
-	return merged
-}
-
-func mergeConfig(base, override map[string]ConfigValues) map[string]ConfigValues {
-	merged := make(map[string]ConfigValues, len(base)+len(override))
-	maps.Copy(merged, base)
-	for name, config := range override {
-		if baseConfig, ok := merged[name]; ok {
-			merged[name] = mergeStringMap(baseConfig, config)
-		} else {
-			merged[name] = config
-		}
-	}
-	return merged
 }
 
 // Resolve returns the app with the selected environment override applied.
@@ -169,8 +118,136 @@ func (b *Bundle) Resolve(environment string) *App {
 	return resolved
 }
 
+// WorkloadSpec is one deployable part of the application.
+type WorkloadSpec struct {
+	Type     *WorkloadType     `yaml:"type,omitempty"`
+	Image    *ImageSpec        `yaml:"image,omitempty"`
+	Replicas *int              `yaml:"replicas,omitempty"`
+	CPU      *string           `yaml:"cpu,omitempty"`
+	Memory   *string           `yaml:"memory,omitempty"`
+	Ports    []int             `yaml:"ports,omitempty"`
+	Env      map[string]string `yaml:"env,omitempty"`
+	Config   []string          `yaml:"config,omitempty"`
+	Command  []string          `yaml:"command,omitempty"`
+	Args     []string          `yaml:"args,omitempty"`
+	Mounts   map[string]string `yaml:"mounts,omitempty"`
+	Secrets  []string          `yaml:"secrets,omitempty"`
+	Routes   []Route           `yaml:"routes,omitempty"`
+}
+
+// ReplicaCount returns the requested replicas or the default.
+func (w WorkloadSpec) ReplicaCount() int {
+	if w.Replicas == nil {
+		return DefaultReplicas
+	}
+	return *w.Replicas
+}
+
+// EffectiveType returns the workload type or the default.
+func (w WorkloadSpec) EffectiveType() WorkloadType {
+	if w.Type != nil && *w.Type != "" {
+		return *w.Type
+	}
+	return DefaultWorkloadType
+}
+
+func mergeWorkload(base, override WorkloadSpec) WorkloadSpec {
+	merged := base
+
+	if override.Type != nil {
+		merged.Type = override.Type
+	}
+	if override.Image != nil {
+		image := *override.Image
+		merged.Image = &image
+	}
+	if override.Replicas != nil {
+		merged.Replicas = override.Replicas
+	}
+	if override.CPU != nil {
+		merged.CPU = override.CPU
+	}
+	if override.Memory != nil {
+		merged.Memory = override.Memory
+	}
+	if override.Ports != nil {
+		merged.Ports = override.Ports
+	}
+	if override.Env != nil {
+		merged.Env = mergeStringMap(base.Env, override.Env)
+	}
+	if override.Config != nil {
+		merged.Config = override.Config
+	}
+	if override.Command != nil {
+		merged.Command = override.Command
+	}
+	if override.Args != nil {
+		merged.Args = override.Args
+	}
+	if override.Mounts != nil {
+		merged.Mounts = mergeStringMap(base.Mounts, override.Mounts)
+	}
+	if override.Secrets != nil {
+		merged.Secrets = override.Secrets
+	}
+	if override.Routes != nil {
+		merged.Routes = override.Routes
+	}
+	return merged
+}
+
+type ImageSpec struct {
+	URL        string `yaml:"url"`
+	Dockerfile string `yaml:"dockerfile,omitempty"`
+	Target     string `yaml:"target,omitempty"`
+}
+
+type BuildUnit struct {
+	Name            string
+	Dockerfile      string
+	Target          string
+	ImageRepository string
+}
+
+// WorkloadType is the Kubernetes object a workload runs as.
+type WorkloadType string
+
+const (
+	DeploymentWorkload  WorkloadType = "deployment"
+	StatefulSetWorkload WorkloadType = "stateful"
+	JobWorkload         WorkloadType = "job"
+)
+
+// Environment is the part of an App an override replaces.
+type Environment struct {
+	Workload map[string]WorkloadSpec `yaml:"workload,omitempty"`
+	Volume   map[string]string       `yaml:"volume,omitempty"`
+	Config   map[string]ConfigValues `yaml:"config,omitempty"`
+}
+
 // ConfigValues is a set of values rendered into a ConfigMap.
 type ConfigValues map[string]string
+
+func mergeStringMap(base, override map[string]string) map[string]string {
+	merged := make(map[string]string, len(base)+len(override))
+	maps.Copy(merged, base)
+	maps.Copy(merged, override)
+	return merged
+}
+
+func mergeConfig(base, override map[string]ConfigValues) map[string]ConfigValues {
+	merged := make(map[string]ConfigValues, len(base)+len(override))
+	maps.Copy(merged, base)
+	for name, config := range override {
+		if baseConfig, ok := merged[name]; ok {
+			merged[name] = mergeStringMap(baseConfig, config)
+		} else {
+			merged[name] = config
+		}
+	}
+	return merged
+}
 
 // Route is an incoming host and port for a workload.
 type Route struct {

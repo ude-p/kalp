@@ -180,6 +180,16 @@ func (w *Workload) Reconcile(
 	return true, nil
 }
 
+func (w *Workload) BuildUnits() ([]BuildUnit, error) {
+	if w.bundle == nil {
+		return nil, errors.New("application is not validated")
+	}
+	return w.bundle.Resolve(w.app.Spec.Environment).BuildUnits(
+		w.app.Name,
+		w.app.Spec.Registry,
+	)
+}
+
 type applyInput struct {
 	app        *v1alpha1.Application
 	model      *App

@@ -33,7 +33,7 @@ func workloadLabels(appName, workloadName, configVersion string) (map[string]str
 }
 
 func isBuiltImage(workload WorkloadSpec) bool {
-	return workload.Image != nil && *workload.Image == buildImageReference
+	return workload.Image != nil && workload.Image.URL == buildImageReference
 }
 
 type podTemplateInput struct {
@@ -126,7 +126,7 @@ func (w *Workload) podTemplate(input podTemplateInput) (corev1.PodTemplateSpec, 
 		})
 	}
 
-	image := *workload.Image
+	image := workload.Image.URL
 	if isBuiltImage(workload) {
 		image = strings.TrimRight(app.Spec.Registry, "/") + "/" + app.Name + ":" + buildHash
 	}

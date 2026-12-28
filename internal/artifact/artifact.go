@@ -39,9 +39,9 @@ type Artifact struct {
 type Snapshot struct {
 	ConfigFiles   map[string][]byte
 	ManifestFiles map[string][]byte
+	Files         map[string]struct{}
 	ConfigHash    string
 	BuildHash     string
-	HasDockerfile bool
 }
 
 type fileHash struct {
@@ -65,6 +65,7 @@ func (a Artifact) Fetch(ctx context.Context) (Snapshot, error) {
 	snapshot := Snapshot{
 		ConfigFiles:   map[string][]byte{},
 		ManifestFiles: map[string][]byte{},
+		Files:         map[string]struct{}{},
 	}
 	var configEntries, buildEntries []fileHash
 	tarReader := tar.NewReader(reader)
@@ -85,9 +86,6 @@ func (a Artifact) Fetch(ctx context.Context) (Snapshot, error) {
 		}
 
 		configFile := strings.HasPrefix(name, kalpDir)
-		if name == "Dockerfile" {
-			snapshot.HasDockerfile = true
-		}
 
 		var data []byte
 		var sum [sha256.Size]byte
@@ -117,6 +115,7 @@ func (a Artifact) Fetch(ctx context.Context) (Snapshot, error) {
 			return Snapshot{}, fmt.Errorf("read artifact entry %q: %w", name, err)
 		}
 		copy(sum[:], h.Sum(nil))
+		snapshot.Files[name] = struct{}{}
 		buildEntries = append(buildEntries, fileHash{path: name, sum: sum})
 	}
 }
