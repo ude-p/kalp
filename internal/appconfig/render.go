@@ -465,7 +465,39 @@ func (w *Manager) podTemplate(input podTemplateInput) (corev1.PodTemplateSpec, e
 		resources.Limits[field.name] = quantity
 	}
 
-	env := make([]corev1.EnvVar, 0, len(workload.Env))
+	env := make([]corev1.EnvVar, 0, len(workload.Env)+4)
+	podEnv := []corev1.EnvVar{
+		{
+			Name: "POD_NAME",
+			ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
+			},
+		},
+		{
+			Name: "POD_NAMESPACE",
+			ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.namespace"},
+			},
+		},
+		{
+			Name: "POD_IP",
+			ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "status.podIP"},
+			},
+		},
+		{
+			Name: "NODE_NAME",
+			ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+			},
+		},
+	}
+	for _, variable := range podEnv {
+		if _, ok := workload.Env[variable.Name]; ok {
+			continue
+		}
+		env = append(env, variable)
+	}
 	for _, name := range slices.Sorted(maps.Keys(workload.Env)) {
 		env = append(env, corev1.EnvVar{Name: name, Value: workload.Env[name]})
 	}

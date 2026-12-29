@@ -70,7 +70,7 @@ The `workload` field is a map from workload name to workload definition.
 | `cpu` | No | Kubernetes CPU quantity. Kalp sets it as both the request and the limit. |
 | `memory` | No | Kubernetes memory quantity. Kalp sets it as both the request and the limit. |
 | `ports` | No | TCP ports. Kalp creates a Service when this list is not empty. |
-| `env` | No | Literal environment variables. |
+| `env` | No | Literal environment variables. Kalp also injects `POD_NAME`, `POD_NAMESPACE`, `POD_IP`, and `NODE_NAME` from the Downward API. An explicit `env` entry with the same name overrides the built-in value. |
 | `config` | No | ConfigMap names to import with `envFrom`. Each name must exist in `config`. |
 | `secrets` | No | Secret group names to import with `envFrom`. Each group must exist in `secrets.enc.yaml`. |
 | `command` | No | Container command. |

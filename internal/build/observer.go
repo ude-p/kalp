@@ -15,7 +15,6 @@ type observation struct {
 	Ready   bool
 	Failed  bool
 	Message string
-	Images  map[string]string
 }
 
 func observe(build *v1alpha1.Build, jobs []batchv1.Job) observation {
@@ -44,14 +43,12 @@ func observe(build *v1alpha1.Build, jobs []batchv1.Job) observation {
 		}
 	}
 
-	images := make(map[string]string, len(build.Spec.Units))
 	for _, unit := range build.Spec.Units {
 		if _, ok := completed[unit.Name]; !ok {
 			return observation{Message: "build jobs are running"}
 		}
-		images[unit.Name] = unit.ImageRepository + ":" + build.Spec.BuildHash
 	}
-	return observation{Ready: true, Images: images}
+	return observation{Ready: true}
 }
 
 func jobFailed(job *batchv1.Job) (bool, string) {

@@ -87,7 +87,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 func (r *Reconciler) updateStatus(ctx context.Context, build *v1alpha1.Build, before *v1alpha1.Build, result observation) (ctrl.Result, error) {
 	build.Status.ObservedGeneration = build.Generation
 	build.Status.BuildHash = build.Spec.BuildHash
-	build.Status.Images = result.Images
 
 	condition := metav1.Condition{
 		Type:               sh.ConditionReady,

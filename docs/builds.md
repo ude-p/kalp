@@ -20,8 +20,7 @@ The Build spec contains:
 | --- | --- |
 | `artifact.url` | Flux artifact download URL. |
 | `artifact.digest` | Artifact SHA-256 digest. |
-| `artifact.revision` | Artifact revision. |
-| `buildHash` | Hash of files outside `.kalp/`. |
+| `buildHash` | Hash of resolved build inputs. |
 | `units` | Build units derived from workloads that use `kalp://build`. |
 
 Each build unit contains the unit name, Dockerfile path, optional target, target image repository, and whether the Dockerfile exists in the artifact.
@@ -139,7 +138,6 @@ The Build controller writes:
 | --- | --- |
 | `observedGeneration` | Build generation processed by the controller. |
 | `buildHash` | Build hash of the current Build spec. |
-| `images` | Image reference per build unit when the build succeeds. |
 | `conditions` | `Ready` condition with reasons `Building`, `Ready`, or `Failed`. |
 
 The Application controller waits until `observedGeneration` and `buildHash` match the current Build spec.

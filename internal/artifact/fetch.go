@@ -42,13 +42,13 @@ func (a Artifact) Fetch(ctx context.Context) (Snapshot, error) {
 		ManifestFiles: map[string][]byte{},
 		Files:         map[string]struct{}{},
 	}
-	var configEntries, buildEntries []fileHash
+	var configEntries, sourceEntries []fileHash
 	tarReader := tar.NewReader(reader)
 	for {
 		header, err := tarReader.Next()
 		if errors.Is(err, io.EOF) {
 			snapshot.ConfigHash = hashEntries(configEntries)
-			snapshot.SourceHash = hashEntries(buildEntries)
+			snapshot.SourceHash = hashEntries(sourceEntries)
 			return snapshot, nil
 		}
 		if err != nil {
@@ -91,7 +91,7 @@ func (a Artifact) Fetch(ctx context.Context) (Snapshot, error) {
 		}
 		copy(sum[:], h.Sum(nil))
 		snapshot.Files[name] = struct{}{}
-		buildEntries = append(buildEntries, fileHash{path: name, sum: sum})
+		sourceEntries = append(sourceEntries, fileHash{path: name, sum: sum})
 	}
 }
 

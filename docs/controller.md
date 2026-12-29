@@ -60,7 +60,6 @@ If no build units exist, the controller deletes the owned `<application>-build` 
 If build units exist, the controller creates or updates the owned `<application>-build` Build. The Build spec contains:
 
 - artifact URL and digest
-- revision
 - build hash
 - build units with Dockerfile, target, image repository, and Dockerfile presence
 

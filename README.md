@@ -36,7 +36,7 @@ ApplicationReconciler
         BuildReconciler
                |
                +--> build Jobs -> registry image
-               `--> Build status (Ready, Failed, images)
+               `--> Build status (Building, Ready, Failed)
         |
         +--> Workload apply and prune
                generated resources and built image tags

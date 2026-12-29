@@ -41,8 +41,6 @@ spec:
                 properties:
                   digest:
                     type: string
-                  revision:
-                    type: string
                   url:
                     type: string
                 required:
@@ -136,10 +134,6 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
-              images:
-                additionalProperties:
-                  type: string
-                type: object
               observedGeneration:
                 format: int64
                 type: integer

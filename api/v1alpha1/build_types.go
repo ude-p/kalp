@@ -28,9 +28,8 @@ type BuildSpec struct {
 }
 
 type BuildArtifact struct {
-	URL      string `json:"url"`
-	Digest   string `json:"digest"`
-	Revision string `json:"revision,omitempty"`
+	URL    string `json:"url"`
+	Digest string `json:"digest"`
 }
 
 type BuildUnit struct {
@@ -42,9 +41,8 @@ type BuildUnit struct {
 }
 
 type BuildStatus struct {
-	ObservedGeneration int64             `json:"observedGeneration,omitempty"`
-	BuildHash          string            `json:"buildHash,omitempty"`
-	Images             map[string]string `json:"images,omitempty"`
+	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
+	BuildHash          string `json:"buildHash,omitempty"`
 
 	// +listType=map
 	// +listMapKey=type

@@ -28,7 +28,6 @@ type ApplicationSpec struct {
 }
 
 type ApplicationStatus struct {
-	ReadyReplicas     int32              `json:"readyReplicas,omitempty"`
 	ProcessedRevision string             `json:"processedRevision,omitempty"`
 	ConfigHash        string             `json:"configHash,omitempty"`
 	BuildHash         string             `json:"buildHash,omitempty"`

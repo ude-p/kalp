@@ -187,9 +187,8 @@ func (r *ApplicationReconciler) ensureBuild(
 		build.Labels[sh.LabelApplication] = app.Name
 		build.Spec = v1alpha1.BuildSpec{
 			Artifact: v1alpha1.BuildArtifact{
-				URL:      art.URL,
-				Digest:   art.Digest,
-				Revision: art.Revision,
+				URL:    art.URL,
+				Digest: art.Digest,
 			},
 			BuildHash: buildHash,
 			Units:     specUnits,
