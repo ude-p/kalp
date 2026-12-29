@@ -1,11 +1,6 @@
-package application
+package appconfig
 
 import (
-	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -14,181 +9,17 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/ude-p/kalp/api/v1alpha1"
-	"github.com/ude-p/kalp/internal/artifact"
-	"github.com/ude-p/kalp/internal/keyring"
 	sh "github.com/ude-p/kalp/internal/shared"
 )
-
-type Workload struct {
-	client client.Client
-	reader client.Reader
-	scheme *runtime.Scheme
-	app    *v1alpha1.Application
-	bundle *Bundle
-}
-
-type Error struct {
-	Reason string
-	Err    error
-}
-
-func (e *Error) Error() string {
-	return e.Err.Error()
-}
-
-func (e *Error) Unwrap() error {
-	return e.Err
-}
-
-func New(
-	c client.Client,
-	reader client.Reader,
-	scheme *runtime.Scheme,
-	app *v1alpha1.Application,
-) *Workload {
-	return &Workload{
-		client: c,
-		reader: reader,
-		scheme: scheme,
-		app:    app,
-	}
-}
-
-func (w *Workload) Validate(snapshot artifact.Snapshot, privateKey string) error {
-	configFiles := maps.Clone(snapshot.ConfigFiles)
-	if encrypted, ok := configFiles[SecretsFile]; ok {
-		if privateKey == "" {
-			return &Error{
-				Reason: "MissingKey",
-				Err:    errors.New("application key secret not found"),
-			}
-		}
-		plaintext, err := keyring.DecryptYAML(encrypted, privateKey)
-		if err != nil {
-			return &Error{
-				Reason: "InvalidSecrets",
-				Err:    err,
-			}
-		}
-		configFiles[SecretsFile] = plaintext
-	}
-
-	bundle := &Bundle{}
-	if err := bundle.Load(configFiles); err != nil {
-		return &Error{
-			Reason: "InvalidConfiguration",
-			Err:    err,
-		}
-	}
-	if err := bundle.Validate(); err != nil {
-		return &Error{
-			Reason: "InvalidConfiguration",
-			Err:    err,
-		}
-	}
-	w.bundle = bundle
-	return nil
-}
-
-func (w *Workload) Reconcile(
-	ctx context.Context,
-	snapshot artifact.Snapshot,
-	force bool,
-) (bool, error) {
-	if snapshot.ConfigHash == w.app.Status.ConfigHash && !force {
-		return false, nil
-	}
-	if w.bundle == nil {
-		return false, errors.New("config is not validated")
-	}
-
-	configBuildHash := snapshot.BuildHash
-	if w.app.Status.BuildHash != "" {
-		configBuildHash = w.app.Status.BuildHash
-	}
-	input := applyInput{
-		app:        w.app,
-		model:      w.bundle.Resolve(w.app.Spec.Environment),
-		secrets:    w.bundle.Secrets,
-		buildHash:  configBuildHash,
-		configHash: snapshot.ConfigHash,
-	}
-
-	configVersion := input.configHash
-	if len(configVersion) > 16 {
-		configVersion = configVersion[:16]
-	}
-	desired, err := w.renderDesired(input, configVersion)
-	if err != nil {
-		return false, err
-	}
-
-	for _, object := range desired {
-		if err := w.client.Apply(
-			ctx,
-			client.ApplyConfigurationFromUnstructured(object),
-			client.FieldOwner("kalp"),
-			client.ForceOwnership,
-		); err != nil {
-			return false, fmt.Errorf("apply %s %q: %w", object.GetKind(), object.GetName(), err)
-		}
-
-		live := &unstructured.Unstructured{}
-		live.SetGroupVersionKind(object.GroupVersionKind())
-		if err := w.reader.Get(ctx, client.ObjectKeyFromObject(object), live); err != nil {
-			return false, fmt.Errorf("get applied %s %q: %w", object.GetKind(), object.GetName(), err)
-		}
-
-		hash, err := Fingerprint(live)
-		if err != nil {
-			return false, err
-		}
-		if live.GetAnnotations()[sh.AnnotationAppliedHash] == hash {
-			continue
-		}
-
-		before := live.DeepCopy()
-		annotations := live.GetAnnotations()
-		if annotations == nil {
-			annotations = map[string]string{}
-		}
-		annotations[sh.AnnotationAppliedHash] = hash
-		live.SetAnnotations(annotations)
-
-		if err := w.client.Patch(ctx, live, client.MergeFrom(before)); err != nil {
-			return false, fmt.Errorf("patch fingerprint on %s %q: %w", object.GetKind(), object.GetName(), err)
-		}
-	}
-
-	if err := w.pruneConfig(ctx, w.app, configVersion); err != nil {
-		return false, err
-	}
-
-	w.app.Status.ConfigHash = snapshot.ConfigHash
-	apimeta.RemoveStatusCondition(&w.app.Status.Conditions, sh.ConditionDriftDetected)
-
-	return true, nil
-}
-
-func (w *Workload) BuildUnits() ([]BuildUnit, error) {
-	if w.bundle == nil {
-		return nil, errors.New("application is not validated")
-	}
-	return w.bundle.Resolve(w.app.Spec.Environment).BuildUnits(
-		w.app.Name,
-		w.app.Spec.Registry,
-	)
-}
 
 type applyInput struct {
 	app        *v1alpha1.Application
@@ -198,7 +29,7 @@ type applyInput struct {
 	configHash string
 }
 
-func (w *Workload) renderDesired(input applyInput, configVersion string) ([]*unstructured.Unstructured, error) {
+func (w *Manager) renderDesired(input applyInput, configVersion string) ([]*unstructured.Unstructured, error) {
 	var objects []client.Object
 
 	if err := w.renderConfigMaps(input, configVersion, &objects); err != nil {
@@ -238,21 +69,8 @@ func (w *Workload) renderDesired(input applyInput, configVersion string) ([]*uns
 }
 
 // Fingerprint returns a stable hash of the fields Kalp manages.
-func Fingerprint(object *unstructured.Unstructured) (string, error) {
-	normalized := object.DeepCopy().Object
-	delete(normalized, "metadata")
-	delete(normalized, "status")
 
-	data, err := json.Marshal(normalized)
-	if err != nil {
-		return "", fmt.Errorf("marshal fingerprint object: %w", err)
-	}
-
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
-}
-
-func (w *Workload) renderConfigMaps(input applyInput, configVersion string, objects *[]client.Object) error {
+func (w *Manager) renderConfigMaps(input applyInput, configVersion string, objects *[]client.Object) error {
 	prefix := input.app.Name + "-"
 	for _, name := range slices.Sorted(maps.Keys(input.model.Config)) {
 		configMap := &corev1.ConfigMap{
@@ -269,7 +87,7 @@ func (w *Workload) renderConfigMaps(input applyInput, configVersion string, obje
 	return nil
 }
 
-func (w *Workload) renderSecrets(input applyInput, configVersion string, objects *[]client.Object) error {
+func (w *Manager) renderSecrets(input applyInput, configVersion string, objects *[]client.Object) error {
 	prefix := input.app.Name + "-"
 	for _, name := range slices.Sorted(maps.Keys(input.secrets)) {
 		data := make(map[string][]byte, len(input.secrets[name]))
@@ -291,7 +109,7 @@ func (w *Workload) renderSecrets(input applyInput, configVersion string, objects
 	return nil
 }
 
-func (w *Workload) renderPVCs(input applyInput, configVersion string, objects *[]client.Object) error {
+func (w *Manager) renderPVCs(input applyInput, configVersion string, objects *[]client.Object) error {
 	statefulSetVolumes := map[string]struct{}{}
 	otherVolumes := map[string]struct{}{}
 	for _, workload := range input.model.Workload {
@@ -329,7 +147,7 @@ func (w *Workload) renderPVCs(input applyInput, configVersion string, objects *[
 	return nil
 }
 
-func (w *Workload) renderDeployments(input applyInput, configVersion string, objects *[]client.Object) error {
+func (w *Manager) renderDeployments(input applyInput, configVersion string, objects *[]client.Object) error {
 	for _, workloadName := range slices.Sorted(maps.Keys(input.model.Workload)) {
 		workload := input.model.Workload[workloadName]
 		if workload.EffectiveType() != DeploymentWorkload {
@@ -339,6 +157,7 @@ func (w *Workload) renderDeployments(input applyInput, configVersion string, obj
 		podLabels, metadataLabels := workloadLabels(input.app.Name, workloadName, configVersion)
 		if isBuiltImage(workload) {
 			metadataLabels[sh.LabelBuildImage] = "true"
+			metadataLabels[sh.LabelBuildName] = sh.BuildName(workload.Image.Target)
 		}
 		template, err := w.podTemplate(podTemplateInput{
 			app:          input.app,
@@ -370,7 +189,7 @@ func (w *Workload) renderDeployments(input applyInput, configVersion string, obj
 	return nil
 }
 
-func (w *Workload) renderStatefulSets(input applyInput, configVersion string, objects *[]client.Object) error {
+func (w *Manager) renderStatefulSets(input applyInput, configVersion string, objects *[]client.Object) error {
 	for _, workloadName := range slices.Sorted(maps.Keys(input.model.Workload)) {
 		workload := input.model.Workload[workloadName]
 		if workload.EffectiveType() != StatefulSetWorkload {
@@ -380,6 +199,7 @@ func (w *Workload) renderStatefulSets(input applyInput, configVersion string, ob
 		podLabels, metadataLabels := workloadLabels(input.app.Name, workloadName, configVersion)
 		if isBuiltImage(workload) {
 			metadataLabels[sh.LabelBuildImage] = "true"
+			metadataLabels[sh.LabelBuildName] = sh.BuildName(workload.Image.Target)
 		}
 		template, err := w.podTemplate(podTemplateInput{
 			app:          input.app,
@@ -422,7 +242,7 @@ func (w *Workload) renderStatefulSets(input applyInput, configVersion string, ob
 	return nil
 }
 
-func (w *Workload) renderJobs(input applyInput, configVersion string, objects *[]client.Object) error {
+func (w *Manager) renderJobs(input applyInput, configVersion string, objects *[]client.Object) error {
 	for _, workloadName := range slices.Sorted(maps.Keys(input.model.Workload)) {
 		workload := input.model.Workload[workloadName]
 		if workload.EffectiveType() != JobWorkload {
@@ -444,6 +264,7 @@ func (w *Workload) renderJobs(input applyInput, configVersion string, objects *[
 		if isBuiltImage(workload) {
 			buildID = sh.BuildID(input.buildHash)
 			metadataLabels[sh.LabelBuildImage] = "true"
+			metadataLabels[sh.LabelBuildName] = sh.BuildName(workload.Image.Target)
 			metadataLabels[sh.LabelBuildID] = buildID
 			template.Labels[sh.LabelBuildID] = buildID
 		}
@@ -466,7 +287,7 @@ func (w *Workload) renderJobs(input applyInput, configVersion string, objects *[
 	return nil
 }
 
-func (w *Workload) renderServices(input applyInput, configVersion string, objects *[]client.Object) error {
+func (w *Manager) renderServices(input applyInput, configVersion string, objects *[]client.Object) error {
 	for _, workloadName := range slices.Sorted(maps.Keys(input.model.Workload)) {
 		workload := input.model.Workload[workloadName]
 		if len(workload.Ports) == 0 {
@@ -505,7 +326,7 @@ func (w *Workload) renderServices(input applyInput, configVersion string, object
 	return nil
 }
 
-func (w *Workload) renderIngresses(input applyInput, configVersion string, objects *[]client.Object) error {
+func (w *Manager) renderIngresses(input applyInput, configVersion string, objects *[]client.Object) error {
 	for _, workloadName := range slices.Sorted(maps.Keys(input.model.Workload)) {
 		workload := input.model.Workload[workloadName]
 		if len(workload.Routes) == 0 {
@@ -548,7 +369,7 @@ func (w *Workload) renderIngresses(input applyInput, configVersion string, objec
 	return nil
 }
 
-func (w *Workload) toUnstructured(object client.Object) (*unstructured.Unstructured, error) {
+func (w *Manager) toUnstructured(object client.Object) (*unstructured.Unstructured, error) {
 	if existing, ok := object.(*unstructured.Unstructured); ok {
 		copied := existing.DeepCopy()
 		delete(copied.Object, "status")
@@ -583,3 +404,145 @@ func persistentVolumeClaimSpec(size string) (corev1.PersistentVolumeClaimSpec, e
 	}, nil
 }
 
+
+const longhornStorageClass = "longhorn"
+
+func workloadResourceName(appName, workloadName string) string {
+	return appName + "-" + workloadName
+}
+
+func workloadLabels(appName, workloadName, configVersion string) (map[string]string, map[string]string) {
+	podLabels := map[string]string{
+		sh.LabelApplication: appName,
+		sh.LabelWorkload:    workloadName,
+	}
+	metadataLabels := configLabels(appName, configVersion)
+	metadataLabels[sh.LabelWorkload] = workloadName
+	return podLabels, metadataLabels
+}
+
+
+type podTemplateInput struct {
+	app          *v1alpha1.Application
+	workloadName string
+	workload     WorkloadSpec
+	buildHash    string
+}
+
+func (w *Manager) podTemplate(input podTemplateInput) (corev1.PodTemplateSpec, error) {
+	app := input.app
+	workload := input.workload
+	buildHash := input.buildHash
+	prefix := app.Name + "-"
+	podLabels := map[string]string{
+		sh.LabelApplication: app.Name,
+		sh.LabelWorkload:    input.workloadName,
+		sh.LabelComponent:   sh.ComponentWorkload,
+	}
+
+	var resources corev1.ResourceRequirements
+	for _, field := range []struct {
+		name  corev1.ResourceName
+		value *string
+	}{
+		{name: corev1.ResourceCPU, value: workload.CPU},
+		{name: corev1.ResourceMemory, value: workload.Memory},
+	} {
+		if field.value == nil {
+			continue
+		}
+		quantity, err := resource.ParseQuantity(*field.value)
+		if err != nil {
+			return corev1.PodTemplateSpec{}, fmt.Errorf("workload %q: invalid %s %q: %w", input.workloadName, field.name, *field.value, err)
+		}
+		if resources.Requests == nil {
+			resources.Requests = corev1.ResourceList{}
+		}
+		if resources.Limits == nil {
+			resources.Limits = corev1.ResourceList{}
+		}
+		resources.Requests[field.name] = quantity
+		resources.Limits[field.name] = quantity
+	}
+
+	env := make([]corev1.EnvVar, 0, len(workload.Env))
+	for _, name := range slices.Sorted(maps.Keys(workload.Env)) {
+		env = append(env, corev1.EnvVar{Name: name, Value: workload.Env[name]})
+	}
+
+	envFrom := make([]corev1.EnvFromSource, 0, len(workload.Config)+len(workload.Secrets))
+	for _, name := range workload.Config {
+		envFrom = append(envFrom, corev1.EnvFromSource{
+			ConfigMapRef: &corev1.ConfigMapEnvSource{
+				Name: prefix + name,
+			},
+		})
+	}
+	for _, name := range workload.Secrets {
+		envFrom = append(envFrom, corev1.EnvFromSource{
+			SecretRef: &corev1.SecretEnvSource{
+				Name: prefix + name,
+			},
+		})
+	}
+
+	containerPorts := make([]corev1.ContainerPort, 0, len(workload.Ports))
+	for _, port := range workload.Ports {
+		containerPorts = append(containerPorts, corev1.ContainerPort{
+			ContainerPort: int32(port),
+			Protocol:      corev1.ProtocolTCP,
+		})
+	}
+
+	volumeMounts := make([]corev1.VolumeMount, 0, len(workload.Mounts))
+	volumes := make([]corev1.Volume, 0, len(workload.Mounts))
+	for _, name := range slices.Sorted(maps.Keys(workload.Mounts)) {
+		volumeMounts = append(volumeMounts, corev1.VolumeMount{
+			Name:      name,
+			MountPath: workload.Mounts[name],
+		})
+		if workload.EffectiveType() == StatefulSetWorkload {
+			continue
+		}
+		volumes = append(volumes, corev1.Volume{
+			Name: name,
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+				ClaimName: prefix + name,
+			},
+		})
+	}
+
+	image := workload.Image.URL
+	if isBuiltImage(workload) {
+		image = sh.BuildImageRepository(app.Spec.Registry, app.Name, workload.Image.Target) + ":" + buildHash
+	}
+
+	return corev1.PodTemplateSpec{
+		Labels: maps.Clone(podLabels),
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{
+				{
+					Name:         input.workloadName,
+					Image:        image,
+					Command:      workload.Command,
+					Args:         workload.Args,
+					Ports:        containerPorts,
+					Env:          env,
+					EnvFrom:      envFrom,
+					Resources:    resources,
+					VolumeMounts: volumeMounts,
+				},
+			},
+			Volumes:       volumes,
+			RestartPolicy: corev1.RestartPolicyAlways,
+		},
+	}, nil
+}
+
+func configLabels(appName, configVersion string) map[string]string {
+	return map[string]string{
+		sh.LabelApplication: appName,
+		sh.LabelManagedBy:   sh.ManagedByConfig,
+		sh.LabelConfigHash:  configVersion,
+	}
+}

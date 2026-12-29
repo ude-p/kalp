@@ -28,11 +28,12 @@ type ApplicationSpec struct {
 }
 
 type ApplicationStatus struct {
-	ReadyReplicas     int32  `json:"readyReplicas,omitempty"`
-	ProcessedRevision string `json:"processedRevision,omitempty"`
-	ConfigHash        string `json:"configHash,omitempty"`
-	BuildHash         string `json:"buildHash,omitempty"`
-	HasManifests      bool   `json:"hasManifests,omitempty"`
+	ReadyReplicas     int32    `json:"readyReplicas,omitempty"`
+	ProcessedRevision string   `json:"processedRevision,omitempty"`
+	ConfigHash        string   `json:"configHash,omitempty"`
+	BuildHash         string   `json:"buildHash,omitempty"`
+	BuildNames        []string `json:"buildNames,omitempty"`
+	HasManifests      bool     `json:"hasManifests,omitempty"`
 
 	// +listType=map
 	// +listMapKey=type

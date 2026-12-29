@@ -14,10 +14,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/fluxcd/pkg/apis/meta"
-	sourcev1 "github.com/fluxcd/source-controller/api/v1"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
 )
 
 const (
@@ -27,27 +23,6 @@ const (
 )
 
 var artifactClient = &http.Client{Timeout: 5 * time.Minute}
-
-// Artifact is one published source revision.
-type Artifact struct {
-	URL      string
-	Digest   string
-	Revision string
-}
-
-// Snapshot holds the files and hashes of one artifact revision.
-type Snapshot struct {
-	ConfigFiles   map[string][]byte
-	ManifestFiles map[string][]byte
-	Files         map[string]struct{}
-	ConfigHash    string
-	BuildHash     string
-}
-
-type fileHash struct {
-	path string
-	sum  [sha256.Size]byte
-}
 
 // Fetch downloads and verifies the artifact, then hashes every regular file.
 func (a Artifact) Fetch(ctx context.Context) (Snapshot, error) {
@@ -161,18 +136,4 @@ func hashEntries(entries []fileHash) string {
 		h.Write(entry.sum[:])
 	}
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-func Ready(gitRepo *sourcev1.GitRepository) (Artifact, bool) {
-	if gitRepo.Status.ObservedGeneration != gitRepo.Generation || gitRepo.Status.Artifact == nil {
-		return Artifact{}, false
-	}
-	if !apimeta.IsStatusConditionTrue(gitRepo.Status.Conditions, meta.ReadyCondition) {
-		return Artifact{}, false
-	}
-	return Artifact{
-		URL:      gitRepo.Status.Artifact.URL,
-		Digest:   gitRepo.Status.Artifact.Digest,
-		Revision: gitRepo.Status.Artifact.Revision,
-	}, true
 }

@@ -1,16 +1,92 @@
-package application
+package appconfig
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"slices"
+
+	"gopkg.in/yaml.v3"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/ude-p/kalp/api/v1alpha1"
+	"github.com/ude-p/kalp/internal/artifact"
+	"github.com/ude-p/kalp/internal/keyring"
 )
 
-// Defaults for omitted workload fields.
-const (
-	DefaultWorkloadType = DeploymentWorkload
-	DefaultReplicas     = 1
-)
+// Load fills the bundle from the artifact files. Unknown files are rejected, so
+// a misspelled filename fails instead of being silently ignored.
+func (b *Bundle) Load(configFiles map[string][]byte) error {
+	b.App = nil
+	b.Secrets = nil
+
+	var errs []error
+	found := false
+
+	names := make([]string, 0, len(configFiles))
+	for name := range configFiles {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	for _, name := range names {
+		data := configFiles[name]
+		switch {
+		case name == FileName:
+			found = true
+			if err := b.loadApp(data); err != nil {
+				errs = append(errs, err)
+			}
+		case name == SecretsFile:
+			if err := b.loadSecrets(data); err != nil {
+				errs = append(errs, err)
+			}
+		default:
+			errs = append(errs, fmt.Errorf("unexpected file %q in .kalp", name))
+		}
+	}
+
+	if !found {
+		errs = append(errs, fmt.Errorf("%s not found", FileName))
+	}
+
+	return errors.Join(errs...)
+}
+
+func (b *Bundle) loadApp(data []byte) error {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+
+	app := &App{}
+	if err := decoder.Decode(app); err != nil {
+		return fmt.Errorf("decode %s: %w", FileName, err)
+	}
+
+	if err := decoder.Decode(new(App)); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("decode %s: expected a single document", FileName)
+	}
+
+	b.App = app
+
+	return nil
+}
+
+func (b *Bundle) loadSecrets(data []byte) error {
+	groups := SecretGroups{}
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(&groups); err != nil {
+		return fmt.Errorf("decode %s: %w", SecretsFile, err)
+	}
+	if err := decoder.Decode(new(SecretGroups)); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("decode %s: expected a single document", SecretsFile)
+	}
+
+	b.Secrets = groups
+
+	return nil
+}
 
 // Validate checks the application, overrides, and secrets.
 func (b *Bundle) Validate() error {
@@ -109,12 +185,12 @@ func (b *Bundle) validateWorkload(name string, workload WorkloadSpec, volumes ma
 	if workload.Image == nil || workload.Image.URL == "" {
 		errs = append(errs, fmt.Errorf("workload %q: image.url is required", name))
 	}
-	if workload.Image != nil && workload.Image.URL != buildImageReference {
+	if workload.Image != nil && workload.Image.URL != BuildImageReference {
 		if workload.Image.Dockerfile != "" {
-			errs = append(errs, fmt.Errorf("workload %q: image.dockerfile is only allowed with %s", name, buildImageReference))
+			errs = append(errs, fmt.Errorf("workload %q: image.dockerfile is only allowed with %s", name, BuildImageReference))
 		}
 		if workload.Image.Target != "" {
-			errs = append(errs, fmt.Errorf("workload %q: image.target is only allowed with %s", name, buildImageReference))
+			errs = append(errs, fmt.Errorf("workload %q: image.target is only allowed with %s", name, BuildImageReference))
 		}
 	}
 
@@ -221,4 +297,108 @@ func (b *Bundle) validateSecrets() []error {
 	}
 
 	return errs
+}
+
+type Manager struct {
+	scheme *runtime.Scheme
+	app    *v1alpha1.Application
+	bundle *Bundle
+}
+
+type Error struct {
+	Reason string
+	Err    error
+}
+
+func (e *Error) Error() string {
+	return e.Err.Error()
+}
+
+func (e *Error) Unwrap() error {
+	return e.Err
+}
+
+func New(scheme *runtime.Scheme, app *v1alpha1.Application) *Manager {
+	return &Manager{
+		scheme: scheme,
+		app:    app,
+	}
+}
+
+func (p *Manager) Validate(snapshot artifact.Snapshot, privateKey string) error {
+	configFiles := maps.Clone(snapshot.ConfigFiles)
+	if encrypted, ok := configFiles[SecretsFile]; ok {
+		if privateKey == "" {
+			return &Error{
+				Reason: "MissingKey",
+				Err:    errors.New("application key secret not found"),
+			}
+		}
+		plaintext, err := keyring.DecryptYAML(encrypted, privateKey)
+		if err != nil {
+			return &Error{
+				Reason: "InvalidSecrets",
+				Err:    err,
+			}
+		}
+		configFiles[SecretsFile] = plaintext
+	}
+
+	bundle := &Bundle{}
+	if err := bundle.Load(configFiles); err != nil {
+		return &Error{
+			Reason: "InvalidConfiguration",
+			Err:    err,
+		}
+	}
+	if err := bundle.Validate(); err != nil {
+		return &Error{
+			Reason: "InvalidConfiguration",
+			Err:    err,
+		}
+	}
+	p.bundle = bundle
+	return nil
+}
+
+func (p *Manager) BuildUnits() ([]BuildUnit, error) {
+	if p.bundle == nil {
+		return nil, errors.New("application is not validated")
+	}
+	return p.bundle.Resolve(p.app.Spec.Environment).BuildUnits(
+		p.app.Name,
+		p.app.Spec.Registry,
+	)
+}
+
+func (p *Manager) Plan(snapshot artifact.Snapshot) (Plan, error) {
+	if p.bundle == nil {
+		return Plan{}, errors.New("application is not validated")
+	}
+
+	configBuildHash := snapshot.BuildHash
+	if p.app.Status.BuildHash != "" {
+		configBuildHash = p.app.Status.BuildHash
+	}
+	input := applyInput{
+		app:        p.app,
+		model:      p.bundle.Resolve(p.app.Spec.Environment),
+		secrets:    p.bundle.Secrets,
+		buildHash:  configBuildHash,
+		configHash: snapshot.ConfigHash,
+	}
+
+	configVersion := input.configHash
+	if len(configVersion) > 16 {
+		configVersion = configVersion[:16]
+	}
+	resources, err := p.renderDesired(input, configVersion)
+	if err != nil {
+		return Plan{}, err
+	}
+	return Plan{
+		ConfigHash:    snapshot.ConfigHash,
+		ConfigVersion: configVersion,
+		Resources:     resources,
+	}, nil
 }

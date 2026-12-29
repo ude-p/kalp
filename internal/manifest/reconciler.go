@@ -1,100 +1,39 @@
+// Package manifest manages the Flux Kustomization for raw manifests.
 package manifest
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io"
-	"maps"
-	"slices"
-	"time"
 
 	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/ude-p/kalp/api/v1alpha1"
+	sh "github.com/ude-p/kalp/internal/shared"
 )
 
-const reconcileInterval = time.Minute
-
-type Manifests struct {
+type Manager struct {
 	client client.Client
 	scheme *runtime.Scheme
-	mapper apimeta.RESTMapper
 }
 
 func New(
 	c client.Client,
 	scheme *runtime.Scheme,
-	mapper apimeta.RESTMapper,
-) *Manifests {
-	return &Manifests{
+) *Manager {
+	return &Manager{
 		client: c,
 		scheme: scheme,
-		mapper: mapper,
 	}
 }
 
-func (m *Manifests) Validate(namespace string, files map[string][]byte) error {
-	if len(files) == 0 {
-		return nil
-	}
-	if m.mapper == nil {
-		return errors.New("REST mapper is required to validate manifests")
-	}
-
-	var errs []error
-	for _, name := range slices.Sorted(maps.Keys(files)) {
-		decoder := k8syaml.NewYAMLOrJSONDecoder(bytes.NewReader(files[name]), 4096)
-		for {
-			object := &unstructured.Unstructured{}
-			err := decoder.Decode(object)
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			if err != nil {
-				errs = append(errs, fmt.Errorf("decode manifests/%s: %w", name, err))
-				break
-			}
-			if len(object.Object) == 0 {
-				continue
-			}
-
-			objectNamespace, _, err := unstructured.NestedString(object.Object, "metadata", "namespace")
-			if err != nil {
-				errs = append(errs, fmt.Errorf("manifests/%s: metadata.namespace is not a string", name))
-				continue
-			}
-			if objectNamespace != "" && objectNamespace != namespace {
-				errs = append(errs, fmt.Errorf("manifests/%s: namespace %q does not match %q", name, objectNamespace, namespace))
-			}
-
-			gvk := object.GroupVersionKind()
-			mapping, err := m.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
-			if err != nil {
-				errs = append(errs, fmt.Errorf("manifests/%s: resolve %s: %w", name, gvk, err))
-				continue
-			}
-			if mapping.Scope.Name() != apimeta.RESTScopeNameNamespace {
-				errs = append(errs, fmt.Errorf("manifests/%s: %s %q is cluster-scoped", name, object.GetKind(), object.GetName()))
-			}
-		}
-	}
-
-	return errors.Join(errs...)
-}
-
-func (m *Manifests) Reconcile(
+func (m *Manager) Reconcile(
 	ctx context.Context,
 	app *v1alpha1.Application,
 	gitRepo *sourcev1.GitRepository,
@@ -130,7 +69,7 @@ func (m *Manifests) Reconcile(
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, m.client, kustomization, func() error {
-		kustomization.Spec.Interval = metav1.Duration{Duration: reconcileInterval}
+		kustomization.Spec.Interval = metav1.Duration{Duration: sh.FluxReconcileInterval}
 		kustomization.Spec.Path = "./.kalp/manifests"
 		kustomization.Spec.Prune = true
 		kustomization.Spec.TargetNamespace = app.Namespace

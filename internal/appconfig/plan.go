@@ -1,6 +1,6 @@
-// Package application holds the application configuration read from a repository's .kalp
-// directory, before it is translated into Kubernetes objects.
-package application
+// Package appconfig holds the application configuration read from a repository's
+// .kalp directory and converts it into desired Kubernetes resources.
+package appconfig
 
 import (
 	"errors"
@@ -8,7 +8,33 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	sh "github.com/ude-p/kalp/internal/shared"
 )
+
+const (
+	// FileName is the Kalp application file inside the artifact's .kalp directory.
+	FileName = "kalp.yaml"
+	// SecretsFile holds encrypted secrets, decrypted later by the controller.
+	SecretsFile = "secrets.enc.yaml"
+
+	// Defaults for omitted workload fields.
+	DefaultWorkloadType = DeploymentWorkload
+	DefaultReplicas     = 1
+	BuildImageReference = "kalp://build"
+)
+
+// SecretGroups holds the encrypted secrets, grouped by application section.
+type SecretGroups map[string]map[string]string
+
+// Plan is the desired set of generated resources for one artifact revision.
+type Plan struct {
+	ConfigHash    string
+	ConfigVersion string
+	Resources     []*unstructured.Unstructured
+}
 
 // App is the content of one .kalp file.
 type App struct {
@@ -16,6 +42,10 @@ type App struct {
 	Volume    map[string]string          `yaml:"volume,omitempty"`
 	Config    map[string]ConfigValues    `yaml:"config,omitempty"`
 	Overrides map[string]Environment     `yaml:"overrides,omitempty"`
+}
+
+func isBuiltImage(workload WorkloadSpec) bool {
+	return workload.Image != nil && workload.Image.URL == BuildImageReference
 }
 
 func (a *App) BuildUnits(appName, registry string) ([]BuildUnit, error) {
@@ -43,21 +73,12 @@ func (a *App) BuildUnits(appName, registry string) ([]BuildUnit, error) {
 		}
 		target = strings.TrimSpace(target)
 
-		name := target
-		if name == "" {
-			name = "default"
-		}
-
-		repository := strings.TrimRight(registry, "/") + "/" + appName
-		if name != "default" {
-			repository += "-" + name
-		}
-
+		name := sh.BuildName(target)
 		unit := BuildUnit{
 			Name:            name,
 			Dockerfile:      dockerfile,
 			Target:          target,
-			ImageRepository: repository,
+			ImageRepository: sh.BuildImageRepository(registry, appName, name),
 		}
 		if existing, ok := units[name]; ok {
 			if existing.Dockerfile != unit.Dockerfile || existing.Target != unit.Target {

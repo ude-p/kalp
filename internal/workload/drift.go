@@ -1,13 +1,15 @@
-package controller
+package workload
 
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -15,7 +17,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/ude-p/kalp/api/v1alpha1"
-	"github.com/ude-p/kalp/internal/application"
 	sh "github.com/ude-p/kalp/internal/shared"
 )
 
@@ -25,13 +26,30 @@ type resourceKey struct {
 	name      string
 }
 
-func (r *ApplicationReconciler) enqueueResource(_ context.Context, obj client.Object) []reconcile.Request {
+type DriftManager struct {
+	client client.Client
+	reader client.Reader
+	scheme *runtime.Scheme
+
+	mu      sync.Mutex
+	pending map[types.NamespacedName]map[resourceKey]struct{}
+}
+
+func NewDrift(c client.Client, reader client.Reader, scheme *runtime.Scheme) *DriftManager {
+	return &DriftManager{
+		client: c,
+		reader: reader,
+		scheme: scheme,
+	}
+}
+
+func (m *DriftManager) EnqueueResource(_ context.Context, obj client.Object) []reconcile.Request {
 	managed := obj.GetLabels()[sh.LabelManagedBy] == sh.ManagedByConfig ||
 		obj.GetAnnotations()[sh.AnnotationAppliedHash] != ""
 
 	var key resourceKey
 	if managed {
-		gvk, err := apiutil.GVKForObject(obj, r.Scheme)
+		gvk, err := apiutil.GVKForObject(obj, m.scheme)
 		if err != nil {
 			return nil
 		}
@@ -46,15 +64,15 @@ func (r *ApplicationReconciler) enqueueResource(_ context.Context, obj client.Ob
 
 		appKey := types.NamespacedName{Namespace: obj.GetNamespace(), Name: owner.Name}
 		if managed {
-			r.mu.Lock()
-			if r.pending == nil {
-				r.pending = map[types.NamespacedName]map[resourceKey]struct{}{}
+			m.mu.Lock()
+			if m.pending == nil {
+				m.pending = map[types.NamespacedName]map[resourceKey]struct{}{}
 			}
-			if r.pending[appKey] == nil {
-				r.pending[appKey] = map[resourceKey]struct{}{}
+			if m.pending[appKey] == nil {
+				m.pending[appKey] = map[resourceKey]struct{}{}
 			}
-			r.pending[appKey][key] = struct{}{}
-			r.mu.Unlock()
+			m.pending[appKey][key] = struct{}{}
+			m.mu.Unlock()
 		}
 
 		requests = append(requests, reconcile.Request{NamespacedName: appKey})
@@ -62,15 +80,15 @@ func (r *ApplicationReconciler) enqueueResource(_ context.Context, obj client.Ob
 	return requests
 }
 
-func (r *ApplicationReconciler) checkPendingDrift(ctx context.Context, app *v1alpha1.Application) error {
+func (m *DriftManager) CheckPending(ctx context.Context, app *v1alpha1.Application) error {
 	appKey := client.ObjectKeyFromObject(app)
 
-	r.mu.Lock()
-	keys := make([]resourceKey, 0, len(r.pending[appKey]))
-	for key := range r.pending[appKey] {
+	m.mu.Lock()
+	keys := make([]resourceKey, 0, len(m.pending[appKey]))
+	for key := range m.pending[appKey] {
 		keys = append(keys, key)
 	}
-	r.mu.Unlock()
+	m.mu.Unlock()
 	if len(keys) == 0 {
 		return nil
 	}
@@ -80,7 +98,7 @@ func (r *ApplicationReconciler) checkPendingDrift(ctx context.Context, app *v1al
 	for _, key := range keys {
 		live := &unstructured.Unstructured{}
 		live.SetGroupVersionKind(key.gvk)
-		err := r.reader.Get(ctx, types.NamespacedName{Namespace: key.namespace, Name: key.name}, live)
+		err := m.reader.Get(ctx, types.NamespacedName{Namespace: key.namespace, Name: key.name}, live)
 		if apierrors.IsNotFound(err) {
 			if !drifted {
 				drifted = true
@@ -92,7 +110,7 @@ func (r *ApplicationReconciler) checkPendingDrift(ctx context.Context, app *v1al
 			return fmt.Errorf("get %s %q: %w", key.gvk.Kind, key.name, err)
 		}
 
-		hash, err := application.Fingerprint(live)
+		hash, err := Fingerprint(live)
 		if err != nil {
 			return err
 		}
@@ -107,29 +125,29 @@ func (r *ApplicationReconciler) checkPendingDrift(ctx context.Context, app *v1al
 	changed := false
 	if drifted {
 		changed = apimeta.SetStatusCondition(&app.Status.Conditions, metav1.Condition{
-			Type:               conditionDriftDetected,
+			Type:               sh.ConditionDriftDetected,
 			Status:             metav1.ConditionTrue,
 			Reason:             "ManagedResourceChanged",
 			Message:            message,
 			ObservedGeneration: app.Generation,
 		})
 	} else {
-		changed = apimeta.RemoveStatusCondition(&app.Status.Conditions, conditionDriftDetected)
+		changed = apimeta.RemoveStatusCondition(&app.Status.Conditions, sh.ConditionDriftDetected)
 	}
 	if changed {
-		if err := r.Status().Update(ctx, app); err != nil {
+		if err := m.client.Status().Update(ctx, app); err != nil {
 			return fmt.Errorf("update drift status: %w", err)
 		}
 	}
 
-	r.mu.Lock()
+	m.mu.Lock()
 	for _, key := range keys {
-		delete(r.pending[appKey], key)
+		delete(m.pending[appKey], key)
 	}
-	if len(r.pending[appKey]) == 0 {
-		delete(r.pending, appKey)
+	if len(m.pending[appKey]) == 0 {
+		delete(m.pending, appKey)
 	}
-	r.mu.Unlock()
+	m.mu.Unlock()
 
 	return nil
 }
