@@ -45,7 +45,7 @@ Kalp copies this name to `GitRepository.spec.secretRef`. The Secret must exist i
 
 `kalp.yaml` is required. `secrets.enc.yaml` and `manifests/` are optional. Kalp rejects unexpected non-manifest files inside `.kalp/`.
 
-Changes to `kalp.yaml` or `secrets.enc.yaml` change the configuration hash. Changes under `manifests/` are reconciled by Flux from the same `GitRepository`. Changes outside `.kalp/` change the build hash.
+Changes to `kalp.yaml` or `secrets.enc.yaml` change the configuration hash. Changes under `manifests/` are reconciled by Flux from the same `GitRepository`. Changes outside `.kalp/` change the source hash. The build hash combines the source hash, the Application registry, and resolved build settings such as `image.dockerfile`, `image.target`, image repository, and build mode.
 
 ## `kalp.yaml`
 
@@ -184,11 +184,15 @@ Flux prunes manifests that were removed from Git and corrects drift during recon
 - Standalone PersistentVolumeClaim: `<application>-<volume>`
 - Deployment, StatefulSet, Service, and Ingress: `<application>-<workload>`
 - Workload Job: `kalp-job-<hash>`
+- Build resource: `<application>-build`
 - Build Job: `kalp-build-<hash>`
 - Built image: `<registry>/<application>:<build hash>`
+- Built image with a target: `<registry>/<application>-<target>:<build hash>`
 - Flux Kustomization: `kalp-<application>`
 
-Kalp removes generated configuration resources when their `kalp.io/config-hash` label differs from the current configuration hash.
+The Application owns the Build resource, and the Build owns its build Jobs. The Build controller writes build progress and results in Build status.
+
+Kalp removes generated configuration resources when their `kalp.io/config-hash` label differs from the current configuration hash. It also removes built-image workload Jobs whose `kalp.io/build-id` label differs from the current build ID.
 
 ## Validation
 
@@ -200,6 +204,7 @@ Kalp validates the bundle before it applies resources:
 - Route hosts must not be empty, and route ports must exist in `ports`.
 - Every referenced volume, configuration group, and secret group must exist.
 - Volume names and sizes must not be empty.
+- A build unit with a non-default Dockerfile or a target must reference a Dockerfile that exists in the artifact.
 - Raw manifest documents must be objects.
 - Raw manifests must be namespaced resources. Cluster-scoped resources are rejected.
 - A raw manifest that sets `metadata.namespace` must use the Application namespace.

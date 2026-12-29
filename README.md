@@ -15,7 +15,7 @@ Kalp is a Kubernetes controller for deploying applications from Git repositories
 
 ## Architecture
 
-Kalp runs the controller and API server in the same manager process. The Application controller coordinates source resolution, configuration reconciliation, image builds, and workload image updates.
+Kalp runs the Application controller, the Build controller, and the API server in the same manager process. The Application controller coordinates source resolution, configuration, workloads, and manifests. The Build controller owns build Jobs and reports build results through `Build` status.
 
 ```text
 Flux source-controller
@@ -30,11 +30,16 @@ ApplicationReconciler
         +--> Manifest reconciliation
         |      .kalp/manifests -> Flux Kustomization
         |
-        +--> Build pipeline
-        |      source artifact -> container image
+        +--> Build resource
+               |
+               v
+        BuildReconciler
+               |
+               +--> build Jobs -> registry image
+               `--> Build status (Ready, Failed, images)
         |
-        +--> Image sync
-               successful build -> workload images
+        +--> Workload apply and prune
+               generated resources and built image tags
 
 API server (:8090)
         |-- application keys
@@ -47,25 +52,25 @@ API server (:8090)
 | Component | Responsibility |
 | --- | --- |
 | Source reconciliation | Creates and updates the Flux `GitRepository` for the Application repository. |
-| Artifact inspection | Downloads the Flux artifact, verifies its digest, and calculates the configuration and build hashes. |
-| Config pipeline | Turns `.kalp/kalp.yaml` and decrypted secrets into generated Kubernetes resources. |
+| Artifact inspection | Downloads the Flux artifact, verifies its digest, and calculates the configuration and source hashes. |
+| Config pipeline | Turns `.kalp/kalp.yaml` and decrypted secrets into a workload plan. |
 | Manifest reconciliation | Validates `.kalp/manifests` and manages a Flux `Kustomization` for them. |
-| Build pipeline | Creates build Jobs that push application images to the configured registry. |
-| Image sync | Updates workload images after a build succeeds. |
+| Build controller | Creates build Jobs, observes build results, and records status on the owned `Build` resource. |
+| Workload apply | Applies generated resources with server-side apply, prunes old resources, and updates built image tags. |
 | API server | Creates application namespaces and keys, decrypts application secrets, and serves logs. |
 
 ### Reconciliation flow
 
 See [Controller](docs/controller.md) for the full reconcile flow.
 
-1. The controller checks completed build Jobs and records the latest successful build hash in Application status.
-2. It loads the Application private key when the key Secret exists.
-3. It updates workloads that use `kalp://build`. Deployments and StatefulSets receive the new image. Build-backed Jobs are replaced with a new Job for the new image.
-4. It creates or updates the Flux `GitRepository` and waits for a ready artifact. It also creates or updates an owned Flux `Kustomization` when raw manifests exist.
-5. When the artifact revision differs from `status.processedRevision`, it downloads the artifact and validates `.kalp/manifests`. The configuration hash covers `kalp.yaml` and `secrets.enc.yaml`. The build hash covers regular files outside `.kalp/`, including the root `Dockerfile`.
-6. If the configuration hash differs, it runs the config pipeline.
-7. If the build hash differs, it starts a build Job.
-8. It records the processed revision after configuration, manifest, and build handling complete.
+1. The Application controller loads the Application private key when the key Secret exists.
+2. It creates or updates the owned Flux `GitRepository` and waits for a ready artifact.
+3. When the artifact revision differs from `status.processedRevision`, or when drift repair is needed, it downloads the artifact snapshot and validates configuration.
+4. For a new revision, it validates `.kalp/manifests`, derives build units from `kalp://build` workloads, and calculates the build hash from the source hash, registry, and resolved build unit settings.
+5. If build units exist, it creates or updates the owned `<application>-build` Build resource and waits for a ready result. If no build units exist, it deletes the owned Build.
+6. It plans and applies generated workloads when the configuration hash changed, drift was detected, or the build hash changed.
+7. It reconciles the Flux `Kustomization` for raw manifests.
+8. On success, it sets `Ready=True`. For a new revision, it records `status.processedRevision`.
 
 ### Config pipeline
 
@@ -73,21 +78,24 @@ See [Controller](docs/controller.md) for the full reconcile flow.
 2. Loads `.kalp/kalp.yaml` and secret groups. Unknown non-manifest `.kalp` files are rejected.
 3. Validates workloads, volumes, configuration values, secrets, and overrides.
 4. Resolves environment overrides from `spec.environment`.
-5. Applies ConfigMaps, Secrets, PVCs, Deployments, StatefulSets, Jobs, Services, and Ingresses.
-6. Deletes older config-managed resources whose configuration hash does not match the current hash.
+5. Renders ConfigMaps, Secrets, PVCs, Deployments, StatefulSets, workload Jobs, Services, and Ingresses with server-side apply and fingerprints.
+6. Deletes older config-managed resources whose configuration hash does not match the current hash or whose built-image Job has an older build ID.
 
 ### Build pipeline
 
-1. Creates a build Job owned by the Application. The Job name is derived from the Application name and build hash.
-2. Downloads the artifact in an init container, verifies its digest, and extracts it into the build workspace.
-3. Uses rootless BuildKit when the repository has a root `Dockerfile`. Otherwise, it uses Cloud Native Buildpacks with a Docker daemon sidecar container.
-4. Uses stable registry cache references for each Application and build mode.
-5. Cancels an older active build Job when a newer build hash appears. The new Job starts after the old Job is deleted.
-6. When a build Job succeeds, the controller records its build hash in Application status and updates the workload images.
+1. The Application controller creates or updates one `Build` resource named `<application>-build`.
+2. The Build spec contains the artifact URL and digest, build hash, registry image repositories, and build units.
+3. The Build controller creates one build Job per build unit. The Build owns the Jobs.
+4. Each Job downloads the artifact in an init container, verifies its digest, and extracts it into the build workspace.
+5. A unit uses rootless BuildKit when its Dockerfile exists. Otherwise, it uses Cloud Native Buildpacks with a Docker daemon sidecar container.
+6. The Build controller cancels unfinished Jobs from an older build hash before starting new Jobs.
+7. The Build controller writes `Ready`, `Building`, or `Failed` in Build status.
+8. The Application waits for Build readiness. Failed builds set `Ready=False` with reason `BuildFailed` and block workload apply.
+9. When Build is ready, the workload plan uses the new build hash, and old built-image workload Jobs are pruned.
 
 ### Resource ownership
 
-The Application owns its Flux `GitRepository`, Flux `Kustomization`, build Jobs, key Secret, and generated Kubernetes resources. Kubernetes garbage collection removes owned resources when the Application is deleted.
+The Application owns its Flux `GitRepository`, Flux `Kustomization`, `<application>-build` Build resource, key Secret, and generated Kubernetes resources. Each Build owns its build Jobs. Kubernetes garbage collection removes owned resources when the parent is deleted.
 
 Flux applies, prunes, and corrects drift for raw manifests under `.kalp/manifests/`.
 

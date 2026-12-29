@@ -1,44 +1,79 @@
 # Builds
 
-Kalp builds an image when the repository build hash changes. The build hash covers every regular file outside `.kalp/`, including the root `Dockerfile`. Any change to those files changes the build hash.
+Kalp builds an image when the build hash changes. The build hash covers:
+
+- the source hash, which covers every regular file outside `.kalp/`, including Dockerfile contents
+- `Application.spec.registry`
+- the resolved workload `image.dockerfile`
+- the resolved workload `image.target`
+- each resolved build unit image repository and build mode
+
+Environment overrides apply before the build hash is calculated, so an override that changes build settings changes the build hash. Non-build workload fields such as replicas, ports, container environment, config, and secrets do not change the build hash.
+
+## Build resource
+
+The Application controller creates or updates one owned `Build` resource for each Application that has build units. The resource name is `<application>-build` in the Application namespace.
+
+The Build spec contains:
+
+| Field | Meaning |
+| --- | --- |
+| `artifact.url` | Flux artifact download URL. |
+| `artifact.digest` | Artifact SHA-256 digest. |
+| `artifact.revision` | Artifact revision. |
+| `buildHash` | Hash of files outside `.kalp/`. |
+| `units` | Build units derived from workloads that use `kalp://build`. |
+
+Each build unit contains the unit name, Dockerfile path, optional target, target image repository, and whether the Dockerfile exists in the artifact.
+
+When an Application has no build units, the Application controller deletes the owned Build resource.
 
 ## Build output
 
-Kalp pushes the built image to:
+Kalp pushes each build unit image to:
 
 ```text
 <registry>/<application>:<build hash>
 ```
 
-The registry comes from `Application.spec.registry`. The Application name comes from `metadata.name`.
-
-Kalp keeps two stable cache references per Application:
+For a unit with a non-default target name:
 
 ```text
-<registry>/<application>-cache:buildkit
-<registry>/<application>-cache:buildpacks
+<registry>/<application>-<target>:<build hash>
+```
+
+The registry comes from `Application.spec.registry`. The Application name comes from `metadata.name`.
+
+Each unit uses a stable cache reference:
+
+```text
+<image repository>-cache:buildkit
+<image repository>-cache:buildpacks
 ```
 
 The build hash is not part of the cache tags, so new builds can reuse earlier layers and packages.
 
 ## Build mode
 
-Kalp checks for a file named `Dockerfile` at the repository root.
+Build mode is chosen for each build unit.
 
-- When the root `Dockerfile` exists, the build uses BuildKit.
-- When no root `Dockerfile` exists, the build uses Cloud Native Buildpacks.
+- When the unit Dockerfile exists in the artifact, the build uses BuildKit.
+- When the Dockerfile does not exist and the unit uses the default Dockerfile with no target, the build uses Cloud Native Buildpacks.
 
-A `Dockerfile` in a subdirectory does not change the build mode.
+If a unit names a missing Dockerfile, or names a target with a missing Dockerfile, configuration validation fails with reason `InvalidBuild`.
 
-## Build Job
+## Build Jobs
 
-Kalp creates one Kubernetes Job for a build. The Job name is `kalp-build-<hash>`, derived from the Application name and build hash. The Application owns the Job.
+The Build controller creates one Kubernetes Job for each build unit. The Build owns the Jobs.
+
+The Job name is `kalp-build-<hash>`, derived from the Application name, unit name, and build hash.
 
 The Job has these labels:
 
 - `kalp.io/application`: the Application name.
 - `kalp.io/component=build`: the build component.
 - `kalp.io/build-id`: the first 16 characters of the build hash.
+- `kalp.io/build-name`: the build unit name.
 
 The Job also has the `kalp.io/build-hash` annotation with the full build hash.
 
@@ -50,7 +85,7 @@ The build Pod starts with a `download` init container. It does the following:
 2. Checks the SHA-256 digest.
 3. Extracts the archive into `/workspace`.
 
-The controller downloads the same artifact during reconciliation to calculate the hashes. The build Job downloads it again because it runs in a separate Pod.
+The Application controller downloads the same artifact during reconciliation to calculate hashes. The build Job downloads it again because it runs in a separate Pod.
 
 ### Registry credentials
 
@@ -66,13 +101,13 @@ The Secret volume is optional. A registry that requires authentication needs thi
 
 ## BuildKit mode
 
-When the root `Dockerfile` exists, Kalp runs BuildKit.
+When a unit Dockerfile exists, Kalp runs BuildKit.
 
 BuildKit builds the Dockerfile context in `/workspace` and pushes the target image. It imports and exports the registry cache:
 
 ```text
---import-cache type=registry,ref=<registry>/<application>-cache:buildkit
---export-cache type=registry,ref=<registry>/<application>-cache:buildkit,mode=max,ignore-error=true
+--import-cache type=registry,ref=<image repository>-cache:buildkit
+--export-cache type=registry,ref=<image repository>-cache:buildkit,mode=max,ignore-error=true
 ```
 
 The BuildKit container runs as user and group `1000`. It uses the unconfined seccomp and AppArmor profiles and starts with `--oci-worker-no-process-sandbox`.
@@ -81,7 +116,7 @@ The build workspace is read-only in the BuildKit container. BuildKit writes its 
 
 ## Buildpacks mode
 
-When no root `Dockerfile` exists, Kalp runs Cloud Native Buildpacks with `pack`.
+When no unit Dockerfile exists, Kalp runs Cloud Native Buildpacks with `pack`.
 
 The Pod has two relevant containers:
 
@@ -92,32 +127,37 @@ The Buildpacks path requires the cluster to allow privileged build Pods.
 
 ## Concurrent builds
 
-Kalp uses the latest build hash. It lists active build Jobs owned by the Application.
+The Build controller works with one Build resource per Application. When a new revision changes the Build spec, the controller lists Jobs owned by the Build.
 
-If an active Job has the same build hash, the controller waits. If an active Job has a different build hash, the controller deletes it with foreground propagation and waits for deletion. It starts the new build Job after the old Job is removed.
+If an unfinished Job has a different build hash, the controller deletes it with foreground propagation and waits for deletion before creating new Jobs. Completed and failed Jobs are not cancelled.
 
-A new build hash therefore cancels an older active build. Completed and failed Jobs are not treated as active.
+## Build status
 
-## Build result
+The Build controller writes:
 
-The controller observes successful build Jobs. It finds the newest successful Job owned by the Application, reads its `kalp.io/build-hash` annotation, and stores that value in `Application.status.buildHash`.
+| Status field | Meaning |
+| --- | --- |
+| `observedGeneration` | Build generation processed by the controller. |
+| `buildHash` | Build hash of the current Build spec. |
+| `images` | Image reference per build unit when the build succeeds. |
+| `conditions` | `Ready` condition with reasons `Building`, `Ready`, or `Failed`. |
 
-The controller currently records successful builds only. It does not write a build failure reason to Application status.
+The Application controller waits until `observedGeneration` and `buildHash` match the current Build spec.
+
+- `Ready=False`, reason `Failed`: Application sets `Ready=False` with reason `BuildFailed` and message from Build. Workload apply does not run.
+- `Ready=False`, reason `Building`: Application sets `Ready=False` with reason `BuildInProgress`.
+- `Ready=True`: Application records `status.buildHash` and continues to workload apply.
+
+There is no automatic timed retry for a failed Build. A new revision updates the Build spec and starts a new build attempt.
 
 ## Workload image updates
 
-After a build hash is recorded, `syncBuildImages` updates workloads that use `kalp://build`.
+The Application controller updates workloads through the normal workload plan. No separate image sync step modifies Deployments or StatefulSets.
 
-For Deployments and StatefulSets, Kalp finds resources with these labels:
+When the build hash changes, the workload plan uses the new build hash for workloads that use `kalp://build`:
 
-```text
-kalp.io/application=<application>
-kalp.io/managed-by=config
-kalp.io/build-image=true
-```
+- Deployments and StatefulSets receive the new image through server-side apply.
+- Workload Jobs receive a new Job name that includes the new build ID.
+- Workload pruning removes built-image Jobs with an older build ID.
 
-It reads the workload name from `kalp.io/workload` and patches the container with that name to use the built image.
-
-For a workload Job, Kubernetes does not allow changes to `spec.template` after creation. Kalp creates a new Job with the same template, updates the image and build ID, and deletes the old Job with foreground propagation.
-
-The new workload Job name includes the Application name, workload name, configuration version, and build ID. A new successful build therefore creates a new workload Job.
+The deployment, StatefulSet, and Service resources remain owned by the Application. The Build controller never patches workload resources.

@@ -17,7 +17,7 @@ type Snapshot struct {
 	ManifestFiles map[string][]byte
 	Files         map[string]struct{}
 	ConfigHash    string
-	BuildHash     string
+	SourceHash    string
 }
 
 type fileHash struct {

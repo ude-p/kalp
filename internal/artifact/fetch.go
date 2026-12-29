@@ -48,7 +48,7 @@ func (a Artifact) Fetch(ctx context.Context) (Snapshot, error) {
 		header, err := tarReader.Next()
 		if errors.Is(err, io.EOF) {
 			snapshot.ConfigHash = hashEntries(configEntries)
-			snapshot.BuildHash = hashEntries(buildEntries)
+			snapshot.SourceHash = hashEntries(buildEntries)
 			return snapshot, nil
 		}
 		if err != nil {

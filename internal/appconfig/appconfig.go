@@ -2,6 +2,8 @@ package appconfig
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -361,25 +363,25 @@ func (p *Manager) Validate(snapshot artifact.Snapshot, privateKey string) error 
 	return nil
 }
 
-func (p *Manager) BuildUnits(snapshot artifact.Snapshot) ([]BuildUnit, error) {
+func (p *Manager) BuildUnits(snapshot artifact.Snapshot) ([]BuildUnit, string, error) {
 	if p.bundle == nil {
-		return nil, errors.New("application is not validated")
+		return nil, "", errors.New("application is not validated")
 	}
-	if snapshot.BuildHash == "" {
-		return nil, errors.New("build hash is required")
+	if snapshot.SourceHash == "" {
+		return nil, "", errors.New("source hash is required")
 	}
 	units, err := p.bundle.Resolve(p.app.Spec.Environment).BuildUnits(
 		p.app.Name,
 		p.app.Spec.Registry,
 	)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if len(units) == 0 {
-		return units, nil
+		return units, "", nil
 	}
 	if p.app.Spec.Registry == "" {
-		return nil, errors.New("application registry is required for builds")
+		return nil, "", errors.New("application registry is required for builds")
 	}
 	for i := range units {
 		if _, ok := snapshot.Files[units[i].Dockerfile]; ok {
@@ -387,13 +389,24 @@ func (p *Manager) BuildUnits(snapshot artifact.Snapshot) ([]BuildUnit, error) {
 			continue
 		}
 		if units[i].Dockerfile != "Dockerfile" {
-			return nil, fmt.Errorf("build %q: dockerfile %q not found", units[i].Name, units[i].Dockerfile)
+			return nil, "", fmt.Errorf("build %q: dockerfile %q not found", units[i].Name, units[i].Dockerfile)
 		}
 		if units[i].Target != "" {
-			return nil, fmt.Errorf("build %q: dockerfile %q not found for target %q", units[i].Name, units[i].Dockerfile, units[i].Target)
+			return nil, "", fmt.Errorf("build %q: dockerfile %q not found for target %q", units[i].Name, units[i].Dockerfile, units[i].Target)
 		}
 	}
-	return units, nil
+
+	h := sha256.New()
+	fmt.Fprintf(h, "%d:%s\n", len(snapshot.SourceHash), snapshot.SourceHash)
+	fmt.Fprintf(h, "%d:%s\n", len(p.app.Spec.Registry), p.app.Spec.Registry)
+	for _, unit := range units {
+		fmt.Fprintf(h, "%d:%s\n", len(unit.Name), unit.Name)
+		fmt.Fprintf(h, "%d:%s\n", len(unit.Dockerfile), unit.Dockerfile)
+		fmt.Fprintf(h, "%d:%s\n", len(unit.Target), unit.Target)
+		fmt.Fprintf(h, "%d:%s\n", len(unit.ImageRepository), unit.ImageRepository)
+		fmt.Fprintf(h, "%t\n", unit.HasDockerfile)
+	}
+	return units, hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func (p *Manager) Plan(snapshot artifact.Snapshot, buildHash string) (Plan, error) {

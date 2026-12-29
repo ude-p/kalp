@@ -70,7 +70,7 @@ func (r *ApplicationReconciler) reconcilePipeline(ctx context.Context, app *v1al
 			if err := artifact.Validate(r.mapper, app.Namespace, snapshot.ManifestFiles); err != nil {
 				return ctrl.Result{}, err
 			}
-			units, err := configComponent.BuildUnits(snapshot)
+			units, desiredBuildHash, err := configComponent.BuildUnits(snapshot)
 			if err != nil {
 				return r.fail(ctx, app, "InvalidBuild", err)
 			}
@@ -84,11 +84,11 @@ func (r *ApplicationReconciler) reconcilePipeline(ctx context.Context, app *v1al
 				}
 				buildHash = ""
 			} else {
-				build, err := r.ensureBuild(ctx, app, art, snapshot, units)
+				build, err := r.ensureBuild(ctx, app, art, desiredBuildHash, units)
 				if err != nil {
 					return ctrl.Result{}, err
 				}
-				if build.Status.ObservedGeneration != build.Generation || build.Status.BuildHash != snapshot.BuildHash {
+				if build.Status.ObservedGeneration != build.Generation || build.Status.BuildHash != desiredBuildHash {
 					klog.InfoS("waiting for build", "build", build.Name)
 					return ctrl.Result{}, nil
 				}
@@ -162,7 +162,7 @@ func (r *ApplicationReconciler) ensureBuild(
 	ctx context.Context,
 	app *v1alpha1.Application,
 	art artifact.Artifact,
-	snapshot artifact.Snapshot,
+	buildHash string,
 	units []appconfig.BuildUnit,
 ) (*v1alpha1.Build, error) {
 	build := &v1alpha1.Build{}
@@ -191,7 +191,7 @@ func (r *ApplicationReconciler) ensureBuild(
 				Digest:   art.Digest,
 				Revision: art.Revision,
 			},
-			BuildHash: snapshot.BuildHash,
+			BuildHash: buildHash,
 			Units:     specUnits,
 		}
 		return ctrl.SetControllerReference(app, build, r.Scheme)
