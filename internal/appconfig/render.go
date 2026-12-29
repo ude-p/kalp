@@ -514,6 +514,9 @@ func (w *Manager) podTemplate(input podTemplateInput) (corev1.PodTemplateSpec, e
 
 	image := workload.Image.URL
 	if isBuiltImage(workload) {
+		if buildHash == "" {
+			return corev1.PodTemplateSpec{}, fmt.Errorf("workload %q: build hash is required", input.workloadName)
+		}
 		image = sh.BuildImageRepository(app.Spec.Registry, app.Name, workload.Image.Target) + ":" + buildHash
 	}
 

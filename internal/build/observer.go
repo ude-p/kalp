@@ -1,99 +1,67 @@
 package build
 
 import (
-	"context"
+	"fmt"
 
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/ude-p/kalp/api/v1alpha1"
 	sh "github.com/ude-p/kalp/internal/shared"
 )
 
-func (b *Manager) Observe(ctx context.Context) (bool, error) {
-	app := b.app
-	var jobs batchv1.JobList
-	if err := b.client.List(ctx, &jobs, client.InNamespace(app.Namespace)); err != nil {
-		return false, err
+type observation struct {
+	Ready   bool
+	Failed  bool
+	Message string
+	Images  map[string]string
+}
+
+func observe(build *v1alpha1.Build, jobs []batchv1.Job) observation {
+	if len(build.Spec.Units) == 0 {
+		return observation{Ready: true}
 	}
 
-	if len(app.Status.BuildNames) == 0 {
-		var latestHash string
-		var latestTime metav1.Time
-		for i := range jobs.Items {
-			job := &jobs.Items[i]
-			if !metav1.IsControlledBy(job, app) {
-				continue
-			}
-			buildHash := job.Annotations[sh.AnnotationBuildHash]
-			if buildHash == "" {
-				continue
-			}
-			if latestHash == "" || job.CreationTimestamp.After(latestTime.Time) {
-				latestHash = buildHash
-				latestTime = job.CreationTimestamp
-			}
-		}
-		if latestHash == "" {
-			return false, nil
-		}
-		for i := range jobs.Items {
-			job := &jobs.Items[i]
-			if metav1.IsControlledBy(job, app) &&
-				job.Annotations[sh.AnnotationBuildHash] == latestHash &&
-				job.Status.Succeeded == 0 {
-				return false, nil
-			}
-		}
-		if app.Status.BuildHash == latestHash {
-			return false, nil
-		}
-		app.Status.BuildHash = latestHash
-		return true, nil
-	}
-
-	completed := map[string]map[string]struct{}{}
-	newest := map[string]metav1.Time{}
-	for i := range jobs.Items {
-		job := &jobs.Items[i]
-		if !metav1.IsControlledBy(job, app) || job.Status.Succeeded == 0 {
+	completed := map[string]struct{}{}
+	for i := range jobs {
+		job := &jobs[i]
+		if !metav1.IsControlledBy(job, build) || job.Annotations[sh.AnnotationBuildHash] != build.Spec.BuildHash {
 			continue
 		}
-		buildHash := job.Annotations[sh.AnnotationBuildHash]
 		buildName := job.Labels[sh.LabelBuildName]
-		if buildHash == "" || buildName == "" {
+		if buildName == "" {
 			continue
 		}
-		if completed[buildHash] == nil {
-			completed[buildHash] = map[string]struct{}{}
+		if failed, message := jobFailed(job); failed {
+			return observation{
+				Failed:  true,
+				Message: fmt.Sprintf("build %q job %q failed: %s", buildName, job.Name, message),
+			}
 		}
-		completed[buildHash][buildName] = struct{}{}
-		if job.CreationTimestamp.After(newest[buildHash].Time) {
-			newest[buildHash] = job.CreationTimestamp
+		if job.Status.Succeeded > 0 {
+			completed[buildName] = struct{}{}
 		}
 	}
 
-	var selectedHash string
-	var selectedTime metav1.Time
-	for buildHash, names := range completed {
-		allSucceeded := true
-		for _, buildName := range app.Status.BuildNames {
-			if _, ok := names[buildName]; !ok {
-				allSucceeded = false
-				break
+	images := make(map[string]string, len(build.Spec.Units))
+	for _, unit := range build.Spec.Units {
+		if _, ok := completed[unit.Name]; !ok {
+			return observation{Message: "build jobs are running"}
+		}
+		images[unit.Name] = unit.ImageRepository + ":" + build.Spec.BuildHash
+	}
+	return observation{Ready: true, Images: images}
+}
+
+func jobFailed(job *batchv1.Job) (bool, string) {
+	for _, condition := range job.Status.Conditions {
+		if condition.Status == corev1.ConditionTrue && condition.Type == batchv1.JobFailed {
+			if condition.Message != "" {
+				return true, condition.Message
 			}
-		}
-		if !allSucceeded {
-			continue
-		}
-		if selectedHash == "" || newest[buildHash].After(selectedTime.Time) {
-			selectedHash = buildHash
-			selectedTime = newest[buildHash]
+			return true, "job failed"
 		}
 	}
-	if selectedHash == "" || app.Status.BuildHash == selectedHash {
-		return false, nil
-	}
-	app.Status.BuildHash = selectedHash
-	return true, nil
+	return false, ""
 }

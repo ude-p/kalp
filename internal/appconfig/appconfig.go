@@ -361,30 +361,51 @@ func (p *Manager) Validate(snapshot artifact.Snapshot, privateKey string) error 
 	return nil
 }
 
-func (p *Manager) BuildUnits() ([]BuildUnit, error) {
+func (p *Manager) BuildUnits(snapshot artifact.Snapshot) ([]BuildUnit, error) {
 	if p.bundle == nil {
 		return nil, errors.New("application is not validated")
 	}
-	return p.bundle.Resolve(p.app.Spec.Environment).BuildUnits(
+	if snapshot.BuildHash == "" {
+		return nil, errors.New("build hash is required")
+	}
+	units, err := p.bundle.Resolve(p.app.Spec.Environment).BuildUnits(
 		p.app.Name,
 		p.app.Spec.Registry,
 	)
+	if err != nil {
+		return nil, err
+	}
+	if len(units) == 0 {
+		return units, nil
+	}
+	if p.app.Spec.Registry == "" {
+		return nil, errors.New("application registry is required for builds")
+	}
+	for i := range units {
+		if _, ok := snapshot.Files[units[i].Dockerfile]; ok {
+			units[i].HasDockerfile = true
+			continue
+		}
+		if units[i].Dockerfile != "Dockerfile" {
+			return nil, fmt.Errorf("build %q: dockerfile %q not found", units[i].Name, units[i].Dockerfile)
+		}
+		if units[i].Target != "" {
+			return nil, fmt.Errorf("build %q: dockerfile %q not found for target %q", units[i].Name, units[i].Dockerfile, units[i].Target)
+		}
+	}
+	return units, nil
 }
 
-func (p *Manager) Plan(snapshot artifact.Snapshot) (Plan, error) {
+func (p *Manager) Plan(snapshot artifact.Snapshot, buildHash string) (Plan, error) {
 	if p.bundle == nil {
 		return Plan{}, errors.New("application is not validated")
 	}
 
-	configBuildHash := snapshot.BuildHash
-	if p.app.Status.BuildHash != "" {
-		configBuildHash = p.app.Status.BuildHash
-	}
 	input := applyInput{
 		app:        p.app,
 		model:      p.bundle.Resolve(p.app.Spec.Environment),
 		secrets:    p.bundle.Secrets,
-		buildHash:  configBuildHash,
+		buildHash:  buildHash,
 		configHash: snapshot.ConfigHash,
 	}
 
@@ -399,6 +420,7 @@ func (p *Manager) Plan(snapshot artifact.Snapshot) (Plan, error) {
 	return Plan{
 		ConfigHash:    snapshot.ConfigHash,
 		ConfigVersion: configVersion,
+		BuildHash:     buildHash,
 		Resources:     resources,
 	}, nil
 }

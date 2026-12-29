@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ude-p/kalp/api/v1alpha1"
+	"github.com/ude-p/kalp/internal/appconfig"
 	sh "github.com/ude-p/kalp/internal/shared"
 )
 
@@ -49,11 +50,12 @@ func managedResourceLists() []client.ObjectList {
 	return lists
 }
 
-func (w *Manager) pruneConfig(ctx context.Context, app *v1alpha1.Application, configVersion string) error {
+func (w *Manager) pruneConfig(ctx context.Context, app *v1alpha1.Application, plan appconfig.Plan) error {
 	selector := client.MatchingLabels{
 		sh.LabelApplication: app.Name,
 		sh.LabelManagedBy:   sh.ManagedByConfig,
 	}
+	desiredBuildID := sh.BuildID(plan.BuildHash)
 
 	for _, list := range managedResourceLists() {
 		if err := w.client.List(ctx, list, client.InNamespace(app.Namespace), selector); err != nil {
@@ -68,7 +70,12 @@ func (w *Manager) pruneConfig(ctx context.Context, app *v1alpha1.Application, co
 			if !ok {
 				continue
 			}
-			if object.GetLabels()[sh.LabelConfigHash] == configVersion {
+			labels := object.GetLabels()
+			stale := labels[sh.LabelConfigHash] != plan.ConfigVersion
+			if !stale && desiredBuildID != "" && labels[sh.LabelBuildID] != "" {
+				stale = labels[sh.LabelBuildID] != desiredBuildID
+			}
+			if !stale {
 				continue
 			}
 			if err := w.client.Delete(ctx, object); err != nil && !apierrors.IsNotFound(err) {

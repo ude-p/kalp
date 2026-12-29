@@ -33,6 +33,7 @@ type SecretGroups map[string]map[string]string
 type Plan struct {
 	ConfigHash    string
 	ConfigVersion string
+	BuildHash     string
 	Resources     []*unstructured.Unstructured
 }
 
@@ -229,6 +230,7 @@ type BuildUnit struct {
 	Dockerfile      string
 	Target          string
 	ImageRepository string
+	HasDockerfile   bool
 }
 
 // WorkloadType is the Kubernetes object a workload runs as.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -16,11 +15,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/ude-p/kalp/api/v1alpha1"
+	"github.com/ude-p/kalp/internal/appconfig"
 	"github.com/ude-p/kalp/internal/artifact"
-	"github.com/ude-p/kalp/internal/build"
 	"github.com/ude-p/kalp/internal/keyring"
 	"github.com/ude-p/kalp/internal/manifest"
-	"github.com/ude-p/kalp/internal/appconfig"
 	sh "github.com/ude-p/kalp/internal/shared"
 	"github.com/ude-p/kalp/internal/source"
 	"github.com/ude-p/kalp/internal/workload"
@@ -29,24 +27,8 @@ import (
 func (r *ApplicationReconciler) reconcilePipeline(ctx context.Context, app *v1alpha1.Application) (ctrl.Result, error) {
 	driftDetected := apimeta.IsStatusConditionTrue(app.Status.Conditions, sh.ConditionDriftDetected)
 
-	buildComponent := build.New(r.Client, r.Scheme, app)
-	buildChanged, err := buildComponent.Observe(ctx)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
 	privateKey, err := r.loadPrivateKey(ctx, app)
 	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if buildChanged {
-		if err := r.Status().Update(ctx, app); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-
-	if err := buildComponent.SyncImages(ctx); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -67,7 +49,6 @@ func (r *ApplicationReconciler) reconcilePipeline(ctx context.Context, app *v1al
 	repairDrift := ok && driftDetected
 
 	var snapshot artifact.Snapshot
-	var buildUnits []appconfig.BuildUnit
 	statusChanged := false
 	if newRevision || repairDrift {
 		snapshot, err = art.Fetch(ctx)
@@ -82,30 +63,57 @@ func (r *ApplicationReconciler) reconcilePipeline(ctx context.Context, app *v1al
 			}
 			return ctrl.Result{}, err
 		}
+
+		previousBuildHash := app.Status.BuildHash
+		buildHash := app.Status.BuildHash
 		if newRevision {
 			if err := artifact.Validate(r.mapper, app.Namespace, snapshot.ManifestFiles); err != nil {
 				return ctrl.Result{}, err
 			}
-			buildUnits, err = configComponent.BuildUnits()
+			units, err := configComponent.BuildUnits(snapshot)
 			if err != nil {
 				return r.fail(ctx, app, "InvalidBuild", err)
 			}
-			if err := buildComponent.Validate(snapshot, buildUnits); err != nil {
-				return r.fail(ctx, app, "InvalidBuild", err)
-			}
-			buildNames := make([]string, len(buildUnits))
-			for i, unit := range buildUnits {
-				buildNames[i] = unit.Name
-			}
-			if !slices.Equal(app.Status.BuildNames, buildNames) {
-				app.Status.BuildNames = buildNames
-				statusChanged = true
+			if len(units) == 0 {
+				if err := r.deleteBuild(ctx, app); err != nil {
+					return ctrl.Result{}, err
+				}
+				if app.Status.BuildHash != "" {
+					app.Status.BuildHash = ""
+					statusChanged = true
+				}
+				buildHash = ""
+			} else {
+				build, err := r.ensureBuild(ctx, app, art, snapshot, units)
+				if err != nil {
+					return ctrl.Result{}, err
+				}
+				if build.Status.ObservedGeneration != build.Generation || build.Status.BuildHash != snapshot.BuildHash {
+					klog.InfoS("waiting for build", "build", build.Name)
+					return ctrl.Result{}, nil
+				}
+				condition := apimeta.FindStatusCondition(build.Status.Conditions, sh.ConditionReady)
+				if condition == nil {
+					klog.InfoS("waiting for build", "build", build.Name)
+					return ctrl.Result{}, nil
+				}
+				if condition.Status == metav1.ConditionFalse && condition.Reason == "Failed" {
+					return r.fail(ctx, app, "BuildFailed", errors.New(condition.Message))
+				}
+				if condition.Status != metav1.ConditionTrue {
+					return r.fail(ctx, app, "BuildInProgress", errors.New(condition.Message))
+				}
+				buildHash = build.Status.BuildHash
+				if app.Status.BuildHash != buildHash {
+					app.Status.BuildHash = buildHash
+					statusChanged = true
+				}
 			}
 			klog.InfoS("fetched artifact", "gitRepository", gitRepo.Name, "revision", art.Revision)
 		}
 
-		if snapshot.ConfigHash != app.Status.ConfigHash || driftDetected {
-			plan, err := configComponent.Plan(snapshot)
+		if snapshot.ConfigHash != app.Status.ConfigHash || driftDetected || buildHash != previousBuildHash {
+			plan, err := configComponent.Plan(snapshot, buildHash)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -133,7 +141,8 @@ func (r *ApplicationReconciler) reconcilePipeline(ctx context.Context, app *v1al
 		return ctrl.Result{}, nil
 	}
 	if !newRevision {
-		if statusChanged {
+		readyChanged := setReady(app)
+		if statusChanged || readyChanged {
 			if err := r.Status().Update(ctx, app); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -141,24 +150,76 @@ func (r *ApplicationReconciler) reconcilePipeline(ctx context.Context, app *v1al
 		return ctrl.Result{}, nil
 	}
 
-	waiting, err := buildComponent.Reconcile(ctx, art, snapshot, buildUnits)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if waiting {
-		if statusChanged {
-			if err := r.Status().Update(ctx, app); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
-		return ctrl.Result{}, nil
-	}
-
+	setReady(app)
 	app.Status.ProcessedRevision = art.Revision
 	if err := r.Status().Update(ctx, app); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+func (r *ApplicationReconciler) ensureBuild(
+	ctx context.Context,
+	app *v1alpha1.Application,
+	art artifact.Artifact,
+	snapshot artifact.Snapshot,
+	units []appconfig.BuildUnit,
+) (*v1alpha1.Build, error) {
+	build := &v1alpha1.Build{}
+	build.Name = app.Name + "-build"
+	build.Namespace = app.Namespace
+
+	specUnits := make([]v1alpha1.BuildUnit, len(units))
+	for i, unit := range units {
+		specUnits[i] = v1alpha1.BuildUnit{
+			Name:            unit.Name,
+			Dockerfile:      unit.Dockerfile,
+			Target:          unit.Target,
+			ImageRepository: unit.ImageRepository,
+			HasDockerfile:   unit.HasDockerfile,
+		}
+	}
+
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, build, func() error {
+		if build.Labels == nil {
+			build.Labels = map[string]string{}
+		}
+		build.Labels[sh.LabelApplication] = app.Name
+		build.Spec = v1alpha1.BuildSpec{
+			Artifact: v1alpha1.BuildArtifact{
+				URL:      art.URL,
+				Digest:   art.Digest,
+				Revision: art.Revision,
+			},
+			BuildHash: snapshot.BuildHash,
+			Units:     specUnits,
+		}
+		return ctrl.SetControllerReference(app, build, r.Scheme)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return build, nil
+}
+
+func (r *ApplicationReconciler) deleteBuild(ctx context.Context, app *v1alpha1.Application) error {
+	build := &v1alpha1.Build{}
+	build.Name = app.Name + "-build"
+	build.Namespace = app.Namespace
+
+	if err := r.Get(ctx, client.ObjectKeyFromObject(build), build); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if !metav1.IsControlledBy(build, app) {
+		return fmt.Errorf("build %q is not controlled by application %q", build.Name, app.Name)
+	}
+	if err := r.Delete(ctx, build); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 func (r *ApplicationReconciler) loadPrivateKey(ctx context.Context, app *v1alpha1.Application) (string, error) {

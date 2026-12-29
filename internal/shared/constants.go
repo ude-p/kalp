@@ -1,5 +1,7 @@
 package shared
 
+import "time"
+
 const (
 	LabelApplication = "kalp.io/application"
 	LabelEnvironment = "kalp.io/environment"
@@ -17,4 +19,10 @@ const (
 	ManagedByConfig   = "config"
 	ComponentWorkload = "workload"
 	ComponentBuild    = "build"
+
+	ConditionReady         = "Ready"
+	ConditionDriftDetected = "DriftDetected"
+
+	// FluxReconcileInterval is the reconcile interval for Flux objects owned by an Application.
+	FluxReconcileInterval = time.Minute
 )

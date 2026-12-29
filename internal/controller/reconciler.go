@@ -51,7 +51,8 @@ func (r *ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Application{}).
 		Owns(&sourcev1.GitRepository{}).
-		Owns(&kustomizev1.Kustomization{})
+		Owns(&kustomizev1.Kustomization{}).
+		Owns(&v1alpha1.Build{})
 
 	for _, object := range workload.ManagedObjects() {
 		controllerBuilder = controllerBuilder.Watches(

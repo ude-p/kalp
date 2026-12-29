@@ -98,6 +98,26 @@ rules:
   - patch
   - update
 - apiGroups:
+  - kalp.io
+  resources:
+  - builds
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - kalp.io
+  resources:
+  - builds/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
   - kustomize.toolkit.fluxcd.io
   resources:
   - kustomizations

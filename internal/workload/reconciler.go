@@ -38,7 +38,7 @@ func (m *Manager) Reconcile(ctx context.Context, plan appconfig.Plan) (bool, err
 		}
 	}
 
-	if err := m.pruneConfig(ctx, m.app, plan.ConfigVersion); err != nil {
+	if err := m.pruneConfig(ctx, m.app, plan); err != nil {
 		return false, err
 	}
 
