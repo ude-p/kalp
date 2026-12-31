@@ -18,5 +18,6 @@ FROM gcr.io/distroless/static-debian12:nonroot
 
 COPY --from=builder /out/kalp /usr/local/bin/kalp
 COPY config/crd /etc/kalp/crds
+COPY config/logging /etc/kalp/logging
 
 ENTRYPOINT ["/usr/local/bin/kalp"]
