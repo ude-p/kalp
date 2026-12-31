@@ -2,7 +2,7 @@
 	<title>Documentation | Kalp</title>
 	<meta
 		name="description"
-		content="Kalp documentation: architecture, Application resources, configuration, hashes, reconciliation, builds, workloads, secrets, API, CLI, and MCP."
+		content="Kalp documentation: architecture, Application resources, configuration, hashes, reconciliation, builds, workloads, secrets, ApplicationKey, logs, CLI, and MCP."
 	/>
 </svelte:head>
 
@@ -20,7 +20,8 @@
 				<a href="#builds">Builds</a>
 				<a href="#workloads">Workloads and drift</a>
 				<a href="#secrets">Secrets</a>
-				<a href="#api">API</a>
+				<a href="#applicationkey">ApplicationKey</a>
+				<a href="#logs">Logs</a>
 				<a href="#cli">CLI and MCP</a>
 				<a href="#cluster">Cluster operations</a>
 			</nav>
@@ -38,8 +39,8 @@
 				<p class="eyebrow">Documentation</p>
 				<h1>Kalp documentation.</h1>
 				<p class="page-lead">
-					How Kalp works, how an application is described, and how the controller, CLI, API,
-					and MCP tools fit together.
+					How Kalp works, how an application is described, and how the controller, CLI, and
+					MCP tools fit together.
 				</p>
 			</header>
 
@@ -65,8 +66,9 @@
 			<section class="doc-section" id="architecture">
 				<h2>Architecture</h2>
 				<p>
-					The Kalp manager process runs two controllers and one API server in the same binary:
-					the Application controller, the Build controller, and the Kalp API server.
+					The Kalp manager process runs three controllers in the same binary: the Application
+					controller, the Build controller, and the ApplicationKey controller. All client
+					operations use the Kubernetes API with kubeconfig.
 				</p>
 				<div class="arch-diagram-wrap">
 					<svg
@@ -79,7 +81,8 @@
 						<desc id="arch-desc">
 							Git repository flows through Flux source to the Kalp manager. Application
 							controller drives appconfig planning, workload apply, Flux raw manifests, and
-							Build controller jobs. The Kalp API server handles client API actions.
+							Build controller jobs. The ApplicationKey controller creates namespaces and
+							age key Secrets.
 						</desc>
 						<defs>
 							<marker
@@ -141,10 +144,10 @@
 
 						<g class="flow-node">
 							<rect x="790" y="38" width="135" height="78" rx="8" />
-							<text class="flow-kicker" x="804" y="56">API</text>
-							<text class="flow-title" x="804" y="74">Kalp API</text>
-							<text class="flow-sub" x="804" y="89">init · key</text>
-							<text class="flow-sub" x="804" y="101">decrypt · logs</text>
+							<text class="flow-kicker" x="804" y="56">Keys</text>
+							<text class="flow-title" x="804" y="74">ApplicationKey</text>
+							<text class="flow-sub" x="804" y="89">namespace</text>
+							<text class="flow-sub" x="804" y="101">age key Secret</text>
 						</g>
 
 						<path class="flow-arrow" d="M160 65 H203" marker-end="url(#flow-arrow)" />
@@ -243,7 +246,7 @@
 							marker-end="url(#flow-arrow-dashed)"
 						/>
 						<text class="flow-label" x="848" y="188" transform="rotate(90 848 188)">
-							API actions
+							namespace · key
 						</text>
 
 						<path
@@ -329,6 +332,10 @@
 							<tr>
 								<td><code>controller</code></td>
 								<td>Coordinates the Application reconciliation pipeline.</td>
+							</tr>
+							<tr>
+								<td><code>applicationkey</code></td>
+								<td>Creates application namespaces and age key Secrets for <code>ApplicationKey</code> resources.</td>
 							</tr>
 						</tbody>
 					</table>
@@ -690,50 +697,58 @@ overrides:
 					top-level group named <code>&lt;application&gt;-&lt;group&gt;</code>.
 				</p>
 				<p>
-					Use <code>kalp sops key</code> to fetch the public key and
-					<code>kalp sops edit</code> to decrypt through the Kalp API, edit in your editor, and
-					re-encrypt locally.
+					Use <code>kalp sops key</code> to fetch the public key from the
+					<code>ApplicationKey</code> status and <code>kalp sops edit</code> to read the key
+					Secret with kubeconfig, decrypt locally, edit, and re-encrypt.
 				</p>
 			</section>
 
-			<section class="doc-section" id="api">
-				<h2>API</h2>
+			<section class="doc-section" id="applicationkey">
+				<h2>ApplicationKey</h2>
 				<p>
-					The Kalp API server listens on <code>:8090</code> and runs in every manager replica.
-					It requires Kubernetes bearer tokens. <code>TokenReview</code> authenticates the
-					caller, and <code>SubjectAccessReview</code> authorizes the action.
+					<code>ApplicationKey</code> is a cluster-scoped resource. It requests the namespace
+					<code>&lt;application&gt;-&lt;environment&gt;</code> and the age key pair in the
+					Secret <code>&lt;application&gt;-sops-key</code>.
 				</p>
-				<div class="table-wrap">
-					<table>
-						<thead>
-							<tr>
-								<th>Endpoint</th>
-								<th>Purpose</th>
-							</tr>
-						</thead>
-						<tbody>
-							<tr>
-								<td><code>POST /v1/applications/&#123;application&#125;/environments/&#123;environment&#125;/init</code></td>
-								<td>Creates or verifies the <code>&lt;application&gt;-&lt;environment&gt;</code> namespace.</td>
-							</tr>
-							<tr>
-								<td><code>POST /v1/applications/&#123;application&#125;/environments/&#123;environment&#125;/key</code></td>
-								<td>Creates or returns the Application public key.</td>
-							</tr>
-							<tr>
-								<td><code>POST /v1/namespaces/&#123;namespace&#125;/applications/&#123;name&#125;/secrets/decrypt</code></td>
-								<td>Decrypts an uploaded encrypted YAML file.</td>
-							</tr>
-							<tr>
-								<td><code>GET /v1/namespaces/&#123;namespace&#125;/applications/&#123;name&#125;/logs</code></td>
-								<td>Queries workload or build logs from Loki.</td>
-							</tr>
-						</tbody>
-					</table>
-				</div>
+				<pre class="snippet"><code>apiVersion: kalp.io/v1alpha1
+kind: ApplicationKey
+metadata:
+  name: payments-production
+spec:
+  application: payments
+  environment: production</code></pre>
 				<p>
-					The logs endpoint filters by component, workload, build, time range, and tail limit.
-					When <code>build=latest</code>, it uses <code>Application.status.buildHash</code>.
+					The controller creates the namespace with Kalp labels and creates the key Secret when
+					it is missing. If the Secret exists with valid key data, the controller returns the
+					existing public key. It does not rotate keys automatically.
+				</p>
+				<p>
+					Status contains <code>namespace</code>, <code>secretName</code>,
+					<code>publicKey</code>, and a <code>Ready</code> condition. Deleting
+					<code>ApplicationKey</code> does not delete the namespace or the Secret. Deleting the
+					namespace deletes the Secret, and the Application controller adds its owner reference
+					to the Secret when the Application exists.
+				</p>
+			</section>
+
+			<section class="doc-section" id="logs">
+				<h2>Logs</h2>
+				<p>
+					Fluent Bit collects container logs and sends them to Loki in the
+					<code>logging</code> namespace. <code>kalp logs</code> queries Loki through the
+					Kubernetes API service proxy using kubeconfig. No Ingress or Kalp API server is
+					required.
+				</p>
+				<pre class="snippet"><code>GET /api/v1/namespaces/logging/services/http:loki:3100/proxy/loki/api/v1/query_range</code></pre>
+				<p>
+					The CLI resolves <code>Application.status.buildHash</code> when
+					<code>--build latest</code> is used, filters logs by component, workload, build,
+					time range, and tail limit, and prints newline-delimited JSON.
+				</p>
+				<p>
+					The caller needs <code>services/proxy</code> permission in the
+					<code>logging</code> namespace. Loki runs with authentication disabled, so that
+					permission allows querying all logs stored in Loki.
 				</p>
 			</section>
 
@@ -754,7 +769,7 @@ overrides:
 						<tbody>
 							<tr>
 								<td><code>kalp apply</code></td>
-								<td>Apply an Application resource with server-side apply.</td>
+								<td>Create or read <code>ApplicationKey</code> and apply an Application resource.</td>
 							</tr>
 							<tr>
 								<td><code>kalp set</code></td>
@@ -792,10 +807,8 @@ overrides:
 					remain a manual <code>kalp sops edit</code> workflow.
 				</p>
 				<p>
-					Global CLI flags are <code>--server</code> or <code>KALP_URL</code>,
-					<code>--token</code> or <code>KALP_TOKEN</code>, <code>--kubeconfig</code>, and
-					<code>--context</code>. The CLI uses kubeconfig and cloud exec plugins for Kubernetes
-					access and short-lived ServiceAccount tokens for Kalp API calls.
+					Global CLI flags are <code>--kubeconfig</code> and <code>--context</code>. The CLI
+					uses kubeconfig for all Kubernetes access. There is no Kalp API URL or bearer token.
 				</p>
 			</section>
 

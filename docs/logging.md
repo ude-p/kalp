@@ -1,6 +1,6 @@
 # Logging
 
-Kalp uses Fluent Bit to collect container logs and Loki to store them. The Kalp API queries Loki for the logs endpoint.
+Kalp uses Fluent Bit to collect container logs and Loki to store them. The CLI queries Loki through the Kubernetes API service proxy.
 
 ## Manifests
 
@@ -18,7 +18,7 @@ kubectl apply -f config/logging/loki.yaml
 kubectl apply -f config/logging/fluent-bit.yaml
 ```
 
-Loki uses a 10Gi PersistentVolumeClaim with the `longhorn` storage class.
+Loki uses a 10Gi PersistentVolumeClaim with the `longhorn` storage class. For the k3d dev environment, use `local-path` or another available storage class.
 
 ## Fluent Bit collection
 
@@ -32,7 +32,7 @@ The DaemonSet mounts these paths:
 
 The `tail` input reads `/var/log/containers/*.log`. It uses the CRI multiline parser and limits the memory buffer to 5MB.
 
-The Kubernetes filter adds pod and namespace metadata. It merges JSON log lines into `log_processed`, enables the Kubernetes logging parser and exclusions, and disables annotations.
+The Kubernetes filter adds pod and namespace metadata.
 
 ## Loki labels
 
@@ -56,7 +56,7 @@ Fluent Bit sends these values as structured metadata:
 
 Workload Pods have `kalp.io/component=workload`, `kalp.io/application`, and `kalp.io/workload` labels. Build Pods have `kalp.io/component=build`, `kalp.io/application`, and `kalp.io/build-id` labels.
 
-`build_id` is structured metadata, not a Loki label. The logs API filters it with LogQL:
+`build_id` is structured metadata, not a Loki label. The CLI filters it with LogQL:
 
 ```text
 {namespace="production", application="payments", component="build"} | build_id="<id>"
@@ -87,18 +87,17 @@ The Service is available at:
 loki.logging.svc.cluster.local:3100
 ```
 
-The Kalp Loki client uses the fixed URL `http://loki.logging.svc.cluster.local:3100`. The client has a 10 second HTTP timeout.
-
 ## Querying logs
 
-The Kalp API exposes logs through:
+The CLI queries Loki through the Kubernetes API service proxy:
 
-```http
-GET /v1/namespaces/{namespace}/applications/{name}/logs
-Authorization: Bearer <token>
+```text
+GET /api/v1/namespaces/logging/services/http:loki:3100/proxy/loki/api/v1/query_range
 ```
 
-The API first checks that the Application exists. It then sends a `query_range` request to Loki.
+The Kubernetes API server authenticates the caller and checks permission for `services/proxy` in the `logging` namespace.
+
+`kalp logs` reads the `Application` and its `status.buildHash` through Kubernetes, builds the LogQL query, and prints newline-delimited JSON.
 
 Query parameters:
 
@@ -108,4 +107,8 @@ Query parameters:
 - `since`: positive duration or RFC3339 timestamp. The default is `1h`.
 - `tail`: number of entries. The default is `200`, and the maximum is `1000`.
 
-The API returns newline-delimited JSON. See [API](api.md) for the full request and response format.
+## Security
+
+Loki has authentication disabled. Any user with `services/proxy` permission in the `logging` namespace can query all logs in Loki.
+
+For multi-tenant clusters, use Loki tenants with authentication or add an authorization layer. Direct pod logs through Kubernetes `pods/log` use namespace RBAC, but they are lost when a pod is deleted.

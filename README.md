@@ -1,6 +1,6 @@
 # Kalp
 
-Kalp is a Kubernetes controller for deploying applications from Git repositories. It uses Flux to fetch source artifacts and apply raw manifests, reads the `.kalp` configuration, applies generated Kubernetes resources, builds container images, and exposes an API for application secrets and logs.
+Kalp is a Kubernetes controller for deploying applications from Git repositories. It uses Flux to fetch source artifacts and apply raw manifests, reads the `.kalp` configuration, applies generated Kubernetes resources, builds container images, and manages application namespaces and age key pairs.
 
 ## Features
 
@@ -10,12 +10,12 @@ Kalp is a Kubernetes controller for deploying applications from Git repositories
 - Applies ConfigMaps, Secrets, PVCs, Deployments, StatefulSets, Jobs, Services, and Ingresses from `.kalp/kalp.yaml`.
 - Delegates raw Kubernetes manifests in `.kalp/manifests/` to a Flux `Kustomization`.
 - Supports SOPS-encrypted secrets in `.kalp/secrets.enc.yaml` and decrypts them with the Application private key.
-- Queries Fluent Bit and Loki logs through the Kalp API.
+- Creates application namespaces and age key pairs through `ApplicationKey`.
 - Uses leader election so only one controller replica reconciles resources.
 
 ## Architecture
 
-Kalp runs the Application controller, the Build controller, and the API server in the same manager process. The Application controller coordinates source resolution, configuration, workloads, and manifests. The Build controller owns build Jobs and reports build results through `Build` status.
+Kalp runs the Application controller, the Build controller, and the ApplicationKey controller in the same manager process. The Application controller coordinates source resolution, configuration, workloads, and manifests. The Build controller owns build Jobs and reports build results through `Build` status. The ApplicationKey controller creates application namespaces and age key pairs.
 
 ```text
 Flux source-controller
@@ -41,10 +41,9 @@ ApplicationReconciler
         +--> Workload apply and prune
                generated resources and built image tags
 
-API server (:8090)
-        |-- application keys
-        |-- secret decryption
-        `-- logs from Loki
+ApplicationKeyReconciler
+        |-- namespace
+        `-- age key Secret
 ```
 
 ### Controller components
@@ -57,7 +56,7 @@ API server (:8090)
 | Manifest reconciliation | Validates `.kalp/manifests` and manages a Flux `Kustomization` for them. |
 | Build controller | Creates build Jobs, observes build results, and records status on the owned `Build` resource. |
 | Workload apply | Applies generated resources with server-side apply, prunes old resources, and updates built image tags. |
-| API server | Creates application namespaces and keys, decrypts application secrets, and serves logs. |
+| ApplicationKey controller | Creates application namespaces and age key Secrets for cluster-scoped `ApplicationKey` resources. |
 
 ### Reconciliation flow
 
@@ -101,13 +100,12 @@ Flux applies, prunes, and corrects drift for raw manifests under `.kalp/manifest
 
 The controller uses labels such as `kalp.io/application`, `kalp.io/workload`, `kalp.io/managed-by`, `kalp.io/config-hash`, `kalp.io/build-image`, `kalp.io/component`, and `kalp.io/build-id` to find and organize resources.
 
-## API
+## Kubernetes API
 
-The API server listens on `:8090` and runs on every manager replica.
+Kalp has no custom HTTP API server. Clients use the Kubernetes API with kubeconfig.
 
-- `GET /v1/namespaces/{namespace}/applications/{name}/logs`
-- `POST /v1/namespaces/{namespace}/applications/{name}/secrets/decrypt`
-- `POST /v1/applications/{application}/environments/{environment}/init`
-- `POST /v1/applications/{application}/environments/{environment}/key`
-
-The API server requires a Kubernetes bearer token for each request. `TokenReview` authenticates the caller. `SubjectAccessReview` checks whether the caller can access the requested Application or Secret. The logs endpoint queries Loki by namespace, Application, component, workload, build ID, time range, and tail limit.
+- `ApplicationKey` is a cluster-scoped request for an application namespace and age key pair.
+- `Application` and `Build` are Kalp custom resources.
+- SOPS secrets are decrypted and encrypted by the CLI with the key Secret.
+- `kalp logs` queries Loki through the Kubernetes API service proxy.
+- Kubernetes RBAC controls access to all resources and operations.

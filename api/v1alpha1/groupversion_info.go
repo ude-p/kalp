@@ -13,7 +13,7 @@ var (
 )
 
 func addKnownTypes(scheme *runtime.Scheme) error {
-	scheme.AddKnownTypes(GroupVersion, &Application{}, &ApplicationList{}, &Build{}, &BuildList{})
+	scheme.AddKnownTypes(GroupVersion, &Application{}, &ApplicationList{}, &ApplicationKey{}, &ApplicationKeyList{}, &Build{}, &BuildList{})
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil
 }

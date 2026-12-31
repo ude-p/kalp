@@ -14,7 +14,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/ude-p/kalp/api/v1alpha1"
-	"github.com/ude-p/kalp/internal/api"
+	"github.com/ude-p/kalp/internal/applicationkey"
 	"github.com/ude-p/kalp/internal/build"
 	"github.com/ude-p/kalp/internal/controller"
 )
@@ -53,16 +53,18 @@ func main() {
 		return
 	}
 
-	if err := mgr.Add(api.NewServer(mgr.GetClient(), mgr.GetAPIReader())); err != nil {
-		klog.ErrorS(err, "add API server")
-		return
-	}
-
 	if err := (&controller.ApplicationReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(mgr); err != nil {
 		klog.ErrorS(err, "setup controller")
+		return
+	}
+	if err := (&applicationkey.Reconciler{
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+	}).SetupWithManager(mgr); err != nil {
+		klog.ErrorS(err, "setup application key controller")
 		return
 	}
 	if err := (&build.Reconciler{

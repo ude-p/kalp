@@ -91,7 +91,7 @@ volume:
   data: 10Gi
 ```
 
-Kalp creates persistent volume claims with the `longhorn` storage class and `ReadWriteOnce` access mode. A StatefulSet uses a `volumeClaimTemplate` and does not get a separate claim unless another workload also uses that volume.
+Kalp creates persistent volume claims with the `longhorn` storage class and `ReadWriteOnce` access mode. With `APP_ENV=dev`, Kalp uses the `local-path` storage class instead. A StatefulSet uses a `volumeClaimTemplate` and does not get a separate claim unless another workload also uses that volume.
 
 ### Configuration groups
 

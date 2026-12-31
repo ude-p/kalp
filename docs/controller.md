@@ -1,9 +1,22 @@
 # Controller
 
-Kalp runs two controllers in the manager process:
+Kalp runs three controllers in the manager process:
 
 - `ApplicationReconciler` coordinates the Application lifecycle.
 - `build.Reconciler` reconciles owned `Build` resources and build Jobs.
+- `applicationkey.Reconciler` reconciles cluster-scoped `ApplicationKey` resources.
+
+## ApplicationKey reconcile flow
+
+`ApplicationKey` is a cluster-scoped request for an application namespace and age key pair.
+
+1. Validate `spec.application` and `spec.environment`.
+2. Derive namespace `<application>-<environment>` and Secret `<application>-sops-key`.
+3. Make sure that the namespace exists with the Kalp application and environment labels.
+4. Reuse an existing valid key Secret and return its public key. If the Secret is missing, generate an age key pair and create the Secret. Do not overwrite an invalid Secret.
+5. Set `status.namespace`, `status.secretName`, `status.publicKey`, and the `Ready` condition.
+
+Deleting `ApplicationKey` does not delete the namespace or key Secret. Deleting the namespace deletes the Secret. The Application controller adds the Application owner reference to the key Secret when the Application exists.
 
 The Application controller watches:
 

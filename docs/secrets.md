@@ -1,6 +1,6 @@
 # Secrets
 
-Kalp uses one age key pair for each Application. The public key encrypts `.kalp/secrets.enc.yaml` outside the cluster. The private key decrypts it during reconciliation.
+Kalp uses one age key pair for each Application. The public key encrypts `.kalp/secrets.enc.yaml` outside the cluster. The private key decrypts it during reconciliation and local CLI editing.
 
 ## Key storage
 
@@ -13,41 +13,33 @@ The Secret has two data keys:
 
 During reconciliation, the controller reads `private-key` from this Secret to decrypt `.kalp/secrets.enc.yaml`.
 
-The controller also checks the Secret `metadata.ownerReferences`. If the Application is not listed as the controller owner, the controller adds an owner reference to the Application. Kubernetes uses this reference for cleanup, so deleting the Application also deletes the key Secret. This is object ownership for garbage collection. It is not server-side apply field ownership.
+The Application controller checks the Secret `metadata.ownerReferences`. If the Application is not listed as the controller owner, the controller adds an owner reference to the Application. Kubernetes uses this reference for cleanup, so deleting the Application also deletes the key Secret. It is not server-side apply field ownership.
 
 ## Create or retrieve a key
 
-Initialize the namespace, then create or retrieve the key:
+Create a cluster-scoped `ApplicationKey` with kubeconfig:
 
-```http
-POST /v1/applications/{application}/environments/{environment}/init
-Authorization: Bearer <token>
+```yaml
+apiVersion: kalp.io/v1alpha1
+kind: ApplicationKey
+metadata:
+  name: payments-staging
+spec:
+  application: payments
+  environment: staging
 ```
 
-The init endpoint creates the namespace `<application>-<environment>` when it does not exist.
+The ApplicationKey controller:
 
-Then request the key:
+1. Creates the namespace `<application>-<environment>` when it does not exist.
+2. Adds the `kalp.io/application` and `kalp.io/environment` labels.
+3. Creates `<application>-sops-key` with an age key pair when the Secret does not exist.
+4. Writes the public key to `status.publicKey`.
+5. Sets the `Ready` condition.
 
-```http
-POST /v1/applications/{application}/environments/{environment}/key
-Authorization: Bearer <token>
-```
+The request is idempotent. If the Secret already exists, the controller returns the existing public key. The current implementation does not rotate existing keys.
 
-The key endpoint creates or reads the key Secret and returns the Application name, namespace, and active public key:
-
-```json
-{
-  "application": "payments",
-  "namespace": "payments-staging",
-  "publicKey": "age1pq1..."
-}
-```
-
-The controller looks for the key Secret named `<Application.metadata.name>-sops-key` in the Application namespace.
-
-The endpoint is idempotent. If the key Secret already exists, it returns the existing public key. The current implementation does not rotate existing keys.
-
-Calling the init and key endpoints requires permission to `create` `applications` in the `kalp.io` API group in the derived namespace.
+Deleting `ApplicationKey` does not delete the namespace or the key Secret. Deleting the namespace deletes the Secret.
 
 ## Secret file format
 
@@ -86,7 +78,7 @@ The controller expects:
 
 The controller checks the SOPS integrity code before it uses the decrypted YAML.
 
-Encryption happens on the client. The Kalp API only decrypts.
+Encryption and decryption happen on the client. The controller only decrypts during reconciliation.
 
 ## Reconciliation
 
@@ -100,53 +92,22 @@ If the decrypted file has invalid YAML or references invalid groups, the control
 
 After decryption, Kalp creates one Secret per group and applies it with the other configuration resources.
 
-## Decrypt API
+## CLI workflow
 
-The decrypt endpoint accepts the encrypted file as the raw request body:
+`kalp sops key` creates or reads the `ApplicationKey` resource and prints `status.publicKey`.
 
-```http
-POST /v1/namespaces/{namespace}/applications/{name}/secrets/decrypt
-Authorization: Bearer <token>
-Content-Type: application/yaml
+`kalp sops edit` does the following:
 
-<encrypted file>
-```
+1. Reads the key Secret with kubeconfig.
+2. Decrypts `.kalp/secrets.enc.yaml` locally with the private key.
+3. Opens the plaintext in the editor.
+4. Encrypts the edited plaintext locally with the active public key.
+5. Writes the result to `.kalp/secrets.enc.yaml`.
 
-The request body limit is 1 MiB. The response is the decrypted YAML:
-
-```http
-HTTP/1.1 200 OK
-Content-Type: application/yaml; charset=utf-8
-Cache-Control: no-store
-
-database:
-  username: app
-  password: change-me
-```
-
-The endpoint returns:
-
-- `400` when the body is empty or decryption fails.
-- `404` when the Application or key Secret does not exist.
-- `413` when the body exceeds 1 MiB.
-
-Authorization checks `get` permission on the core `secrets` resource named `<name>-sops-key` in the Application namespace.
-
-## Editing workflow
-
-The client can edit the file with this sequence:
-
-1. Read the local `.kalp/secrets.enc.yaml`.
-2. Send the encrypted content to the decrypt endpoint.
-3. Open the plaintext in the editor.
-4. Encrypt the edited plaintext with the active public key.
-5. Write the result to `.kalp/secrets.enc.yaml`.
-6. Commit and push the encrypted file.
-
-The API does not provide an encryption endpoint because encryption only needs the public key.
+Commit and push the encrypted file.
 
 ## Access control
 
-The Kubernetes Secret stores the private key for the Application. Anyone who can read that Secret can decrypt the Application secrets. The decrypt endpoint checks access to that Secret through Kubernetes authorization.
+The Kubernetes Secret stores the private key for the Application. Anyone who can read that Secret can decrypt the Application secrets. Kubernetes RBAC controls access to the Secret.
 
 Kubernetes Secrets are base64-encoded in the API. Protect them with Kubernetes RBAC and etcd encryption at rest.

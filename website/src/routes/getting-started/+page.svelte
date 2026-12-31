@@ -144,8 +144,8 @@ kalp delete workload api`;
 						<h3>Install with Helm</h3>
 						<p>
 							Install Kalp into your cluster with the Helm chart. The chart installs the
-							controller, API server, CRDs, and RBAC. Flux source-controller and
-							kustomize-controller handle Git artifacts and raw manifests.
+							controller, CRDs, and RBAC. Flux source-controller and kustomize-controller
+							handle Git artifacts and raw manifests.
 						</p>
 						<pre class="snippet"><code>{controllerInstallSnippet}</code></pre>
 						<p class="snippet-note">
@@ -210,8 +210,8 @@ kubectl get applications -n payments-production</code></pre>
 					<div>
 						<h3>Install the CLI</h3>
 						<p>
-							Install the binary with the install script. Set <code>KALP_URL</code> or pass
-							<code>--server</code> when using a remote Kalp API.
+							Install the binary with the install script. Use kubeconfig with
+							<code>--kubeconfig</code> or the current kubectl context.
 						</p>
 						<pre class="snippet"><code>{cliInstallSnippet}</code></pre>
 					</div>
@@ -235,9 +235,9 @@ kubectl get applications -n payments-production</code></pre>
 						<p>
 							Use <code>kalp set</code> and <code>kalp apply</code> from your repository, or
 							use MCP tools through your agent to make the same changes. Edit encrypted
-							secrets with <code>kalp sops edit</code>. Kalp derives the application name and
-							namespace, initializes the environment, and applies the resource with
-							server-side apply.
+							secrets with <code>kalp sops edit</code>. Kalp creates the
+							<code>ApplicationKey</code> request, waits for the namespace and key, and
+							applies the Application with server-side apply.
 						</p>
 						<pre class="snippet"><code>{deploySnippet}</code></pre>
 					</div>
@@ -307,15 +307,14 @@ kalp mcp</code></pre>
 			</div>
 			<div class="capability-body">
 				<p>
-					Use commands directly when you want explicit control. Global flags select the cluster
-					and API: <code>--server</code> or <code>KALP_URL</code>, <code>--token</code> or
-					<code>KALP_TOKEN</code>, <code>--kubeconfig</code>, and <code>--context</code>.
+					Use commands directly when you want explicit control. Global flags select the
+					cluster: <code>--kubeconfig</code> and <code>--context</code>.
 				</p>
 				<ul class="feature-list">
 					<li><code>kalp apply</code> applies an Application resource.</li>
 					<li><code>kalp set</code> edits workloads, volumes, config, and overrides.</li>
 					<li><code>kalp sops key</code> and <code>kalp sops edit</code> manage encrypted secrets.</li>
-					<li><code>kalp logs</code> fetches application and build logs.</li>
+					<li><code>kalp logs</code> fetches application and build logs from Loki through the Kubernetes API.</li>
 					<li>
 						<code>kalp pause</code>, <code>kalp resume</code>, and
 						<code>kalp delete workload</code> manage lifecycle state.
@@ -396,7 +395,7 @@ kalp mcp</code></pre>
 				<ol class="mini-flow">
 					<li>Point the CLI at an existing cluster with kubeconfig access.</li>
 					<li>Install the Kalp CRDs, RBAC, controller, Flux, and Longhorn.</li>
-					<li>Initialize an environment namespace and application key.</li>
+					<li>Create an <code>ApplicationKey</code> to initialize the namespace and key.</li>
 					<li>Apply and manage applications through the CLI or MCP tools.</li>
 				</ol>
 			</article>
