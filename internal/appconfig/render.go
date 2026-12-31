@@ -3,6 +3,7 @@ package appconfig
 import (
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -395,17 +396,23 @@ func persistentVolumeClaimSpec(size string) (corev1.PersistentVolumeClaimSpec, e
 	if err != nil {
 		return corev1.PersistentVolumeClaimSpec{}, err
 	}
+	storageClass := longhornStorageClass
+	if os.Getenv("APP_ENV") == "dev" {
+		storageClass = localPathStorageClass
+	}
 	return corev1.PersistentVolumeClaimSpec{
 		AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-		StorageClassName: new(longhornStorageClass),
+		StorageClassName: new(storageClass),
 		Resources: corev1.VolumeResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceStorage: quantity},
 		},
 	}, nil
 }
 
-
-const longhornStorageClass = "longhorn"
+const (
+	longhornStorageClass  = "longhorn"
+	localPathStorageClass = "local-path"
+)
 
 func workloadResourceName(appName, workloadName string) string {
 	return appName + "-" + workloadName

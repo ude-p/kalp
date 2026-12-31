@@ -25,7 +25,7 @@ func main() {
 	var config *rest.Config
 	var err error
 
-	if os.Getenv("APP_ENV") == "dev" {
+	if os.Getenv("APP_ENV") == "dev" && os.Getenv("KUBERNETES_SERVICE_HOST") == "" {
 		loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
 		overrides := &clientcmd.ConfigOverrides{}
 		config, err = clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, overrides).ClientConfig()
