@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -327,6 +328,8 @@ func (w *Manager) renderServices(input applyInput, configVersion string, objects
 	return nil
 }
 
+const certManagerClusterIssuerAnnotation = "cert-manager.io/cluster-issuer"
+
 func (w *Manager) renderIngresses(input applyInput, configVersion string, objects *[]client.Object) error {
 	for _, workloadName := range slices.Sorted(maps.Keys(input.model.Workload)) {
 		workload := input.model.Workload[workloadName]
@@ -336,31 +339,79 @@ func (w *Manager) renderIngresses(input applyInput, configVersion string, object
 
 		_, metadataLabels := workloadLabels(input.app.Name, workloadName, configVersion)
 		resourceName := workloadResourceName(input.app.Name, workloadName)
-		rules := make([]networkingv1.IngressRule, 0, len(workload.Routes))
+		pathsByHost := map[string][]networkingv1.HTTPIngressPath{}
+		tlsHosts := map[string]string{}
 		for _, route := range workload.Routes {
-			rules = append(rules, networkingv1.IngressRule{
-				Host: route.Host,
-				HTTP: &networkingv1.HTTPIngressRuleValue{
-					Paths: []networkingv1.HTTPIngressPath{
-						{
-							Path:     "/",
-							PathType: new(networkingv1.PathTypePrefix),
-							Backend: networkingv1.IngressBackend{
-								Service: &networkingv1.IngressServiceBackend{
-									Name: resourceName,
-									Port: networkingv1.ServiceBackendPort{Number: int32(route.Port)},
-								},
-							},
+			paths := route.Paths
+			if len(paths) == 0 {
+				paths = []string{"/"}
+			}
+			for _, path := range paths {
+				pathsByHost[route.Host] = append(pathsByHost[route.Host], networkingv1.HTTPIngressPath{
+					Path:     path,
+					PathType: new(networkingv1.PathTypePrefix),
+					Backend: networkingv1.IngressBackend{
+						Service: &networkingv1.IngressServiceBackend{
+							Name: resourceName,
+							Port: networkingv1.ServiceBackendPort{Number: int32(route.Port)},
 						},
 					},
-				},
+				})
+			}
+			if route.TLS {
+				tlsHosts[route.Host] = tlsSecretName(route.Host)
+			}
+		}
+
+		rules := make([]networkingv1.IngressRule, 0, len(pathsByHost))
+		for _, host := range slices.Sorted(maps.Keys(pathsByHost)) {
+			paths := pathsByHost[host]
+			slices.SortFunc(paths, func(a, b networkingv1.HTTPIngressPath) int {
+				if a.Path != b.Path {
+					return strings.Compare(a.Path, b.Path)
+				}
+				if a.Backend.Service.Port.Number < b.Backend.Service.Port.Number {
+					return -1
+				}
+				if a.Backend.Service.Port.Number > b.Backend.Service.Port.Number {
+					return 1
+				}
+				return 0
+			})
+			rules = append(rules, networkingv1.IngressRule{
+				Host: host,
+				HTTP: &networkingv1.HTTPIngressRuleValue{Paths: paths},
 			})
 		}
+
+		var annotations map[string]string
+		tlsBySecret := map[string][]string{}
+		for host, secretName := range tlsHosts {
+			tlsBySecret[secretName] = append(tlsBySecret[secretName], host)
+		}
+		tls := make([]networkingv1.IngressTLS, 0, len(tlsBySecret))
+		for _, secretName := range slices.Sorted(maps.Keys(tlsBySecret)) {
+			hosts := slices.Sorted(slices.Values(tlsBySecret[secretName]))
+			tls = append(tls, networkingv1.IngressTLS{Hosts: hosts, SecretName: secretName})
+		}
+		if len(tls) > 0 {
+			annotations = map[string]string{
+				certManagerClusterIssuerAnnotation: certManagerIssuer(),
+			}
+		}
+
 		ingress := &networkingv1.Ingress{
-			Name:      resourceName,
-			Namespace: input.app.Namespace,
-			Labels:    maps.Clone(metadataLabels),
-			Spec:      networkingv1.IngressSpec{Rules: rules},
+			Name:        resourceName,
+			Namespace:   input.app.Namespace,
+			Labels:      maps.Clone(metadataLabels),
+			Annotations: annotations,
+			Spec: networkingv1.IngressSpec{
+				Rules: rules,
+				TLS:   tls,
+			},
+		}
+		if className := strings.TrimSpace(os.Getenv("KALP_INGRESS_CLASS")); className != "" {
+			ingress.Spec.IngressClassName = new(className)
 		}
 		if err := controllerutil.SetControllerReference(input.app, ingress, w.scheme); err != nil {
 			return err
@@ -368,6 +419,33 @@ func (w *Manager) renderIngresses(input applyInput, configVersion string, object
 		*objects = append(*objects, ingress)
 	}
 	return nil
+}
+
+func certManagerIssuer() string {
+	issuer := strings.TrimSpace(os.Getenv("KALP_CERT_MANAGER_ISSUER"))
+	if issuer == "" {
+		return "letsencrypt"
+	}
+	return issuer
+}
+
+func tlsSecretName(host string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(host) {
+		switch {
+		case r == '*':
+			b.WriteString("wildcard")
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	name := strings.Trim(b.String(), "-")
+	if name == "" {
+		name = "kalp"
+	}
+	return name + "-tls"
 }
 
 func (w *Manager) toUnstructured(object client.Object) (*unstructured.Unstructured, error) {

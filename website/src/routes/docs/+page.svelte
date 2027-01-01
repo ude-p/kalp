@@ -515,7 +515,7 @@
 							</tr>
 							<tr>
 								<td><code>routes</code></td>
-								<td>Ingress routes with <code>host</code> and <code>port</code>.</td>
+								<td>Ingress routes with <code>host</code>, <code>port</code>, optional <code>paths</code>, and <code>tls</code>.</td>
 							</tr>
 						</tbody>
 					</table>
@@ -524,6 +524,13 @@
 					Kalp also injects <code>POD_NAME</code>, <code>POD_NAMESPACE</code>,
 					<code>POD_IP</code>, and <code>NODE_NAME</code> from the Kubernetes Downward API.
 					An explicit <code>env</code> entry with the same name overrides the built-in value.
+				</p>
+				<p>
+					Routes with the same host merge into one Ingress rule. <code>paths</code> defaults
+					to <code>[/]</code>. <code>tls: true</code> makes the controller derive the TLS
+					Secret, add the Ingress TLS settings, and configure cert-manager. For advanced
+					ingress settings, omit <code>routes</code> and define the Ingress in
+					<code>.kalp/manifests/</code>.
 				</p>
 
 				<h3>Environment overrides</h3>
@@ -547,6 +554,8 @@
     routes:
       - host: api.example.com
         port: 8080
+        paths: [/]
+        tls: true
 
 overrides:
   staging:

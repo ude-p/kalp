@@ -9,9 +9,11 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/ude-p/kalp/api/v1alpha1"
 	"github.com/ude-p/kalp/internal/artifact"
@@ -213,14 +215,7 @@ func (b *Bundle) validateWorkload(name string, workload WorkloadSpec, volumes ma
 		ports[port] = struct{}{}
 	}
 
-	for _, route := range workload.Routes {
-		if route.Host == "" {
-			errs = append(errs, fmt.Errorf("workload %q: route host is required", name))
-		}
-		if _, ok := ports[route.Port]; !ok {
-			errs = append(errs, fmt.Errorf("workload %q: route port %d is not defined in ports", name, route.Port))
-		}
-	}
+	errs = append(errs, validateRoutes(name, workload.Routes, ports)...)
 
 	for _, secret := range workload.Secrets {
 		if _, ok := b.Secrets[secret]; !ok {
@@ -240,6 +235,45 @@ func (b *Bundle) validateWorkload(name string, workload WorkloadSpec, volumes ma
 		}
 	}
 
+	return errs
+}
+
+func validateRoutes(workloadName string, routes []Route, ports map[int]struct{}) []error {
+	var errs []error
+	seenPaths := map[string]struct{}{}
+	hostTLS := map[string]bool{}
+
+	for _, route := range routes {
+		if route.Host == "" {
+			errs = append(errs, fmt.Errorf("workload %q: route host is required", workloadName))
+		}
+		if _, ok := ports[route.Port]; !ok {
+			errs = append(errs, fmt.Errorf("workload %q: route port %d is not defined in ports", workloadName, route.Port))
+		}
+		paths := route.Paths
+		if len(paths) == 0 {
+			paths = []string{"/"}
+		}
+		for _, path := range paths {
+			if path == "" || !strings.HasPrefix(path, "/") {
+				errs = append(errs, fmt.Errorf("workload %q: route path %q must start with /", workloadName, path))
+			}
+			key := route.Host + "\x00" + path
+			if _, ok := seenPaths[key]; ok {
+				errs = append(errs, fmt.Errorf("workload %q: duplicate route %q path %q", workloadName, route.Host, path))
+			}
+			seenPaths[key] = struct{}{}
+		}
+		if previous, ok := hostTLS[route.Host]; ok && previous != route.TLS {
+			errs = append(errs, fmt.Errorf("workload %q: route host %q has conflicting TLS settings", workloadName, route.Host))
+		}
+		hostTLS[route.Host] = route.TLS
+		if route.TLS {
+			if problems := validation.IsDNS1123Subdomain(tlsSecretName(route.Host)); len(problems) > 0 {
+				errs = append(errs, fmt.Errorf("workload %q: route host %q cannot derive a valid TLS Secret name", workloadName, route.Host))
+			}
+		}
+	}
 	return errs
 }
 

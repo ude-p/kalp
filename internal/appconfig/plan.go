@@ -272,8 +272,10 @@ func mergeConfig(base, override map[string]ConfigValues) map[string]ConfigValues
 	return merged
 }
 
-// Route is an incoming host and port for a workload.
+// Route is an incoming host, port, and optional paths for a workload.
 type Route struct {
-	Host string `yaml:"host"`
-	Port int    `yaml:"port"`
+	Host  string   `yaml:"host"`
+	Port  int      `yaml:"port"`
+	Paths []string `yaml:"paths,omitempty"`
+	TLS   bool     `yaml:"tls,omitempty"`
 }

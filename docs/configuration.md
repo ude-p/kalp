@@ -76,9 +76,9 @@ The `workload` field is a map from workload name to workload definition.
 | `command` | No | Container command. |
 | `args` | No | Container arguments. |
 | `mounts` | No | Map from volume name to container mount path. Each volume must exist in `volume`. |
-| `routes` | No | Ingress routes with `host` and `port`. Each port must exist in `ports`. |
+| `routes` | No | Ingress routes with `host`, `port`, optional `paths`, and `tls`. Each port must exist in `ports`. |
 
-A workload becomes a Deployment, StatefulSet, or Job. When a workload has ports, Kalp also creates a Service with the same name. When a workload has routes, Kalp creates an Ingress with path `/` and prefix path matching.
+A workload becomes a Deployment, StatefulSet, or Job. When a workload has ports, Kalp also creates a Service with the same name. When a workload has routes, Kalp creates an Ingress with prefix path matching. Routes with the same host merge into one Ingress rule with multiple paths.
 
 When a workload has mounts, Deployments use the `Recreate` strategy. StatefulSets declare the mounted volumes as `volumeClaimTemplates`.
 
@@ -136,9 +136,16 @@ workload:
     routes:
       - host: api.example.com
         port: 8080
+        paths:
+          - /
+        tls: true
 ```
 
-The route port must appear in the workload `ports` list. The host must not be empty.
+The route port must appear in the workload `ports` list. The host must not be empty. `paths` defaults to `["/"]` and each path must start with `/`. Multiple routes with the same host merge into one Ingress rule.
+
+With `tls: true`, the controller derives a TLS Secret name from the host, adds the Ingress TLS settings, and adds the cert-manager cluster issuer annotation. The issuer comes from `KALP_CERT_MANAGER_ISSUER` and defaults to `letsencrypt`. `KALP_INGRESS_CLASS` sets `ingressClassName` when it is not empty.
+
+For advanced ingress-controller settings, omit `routes` for that workload and define the Ingress and supporting resources in `.kalp/manifests/`. The generated Service is named `<application>-<workload>`.
 
 ## `secrets.enc.yaml`
 
