@@ -32,6 +32,8 @@ rules:
   verbs:
   - create
   - get
+  - list
+  - watch
 - apiGroups:
   - apps
   resources:
@@ -89,6 +91,22 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - kalp.io
+  resources:
+  - applicationkeys
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - kalp.io
+  resources:
+  - applicationkeys/status
+  verbs:
+  - get
+  - patch
+  - update
 - apiGroups:
   - kalp.io
   resources:
