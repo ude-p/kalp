@@ -828,7 +828,7 @@ spec:
 					cluster.
 				</p>
 				<pre class="snippet"><code># Provision a Kubernetes cluster on a VM
-kalp cluster create production --vm ubuntu@203.0.113.10
+kalp cluster create production --host ubuntu@203.0.113.10
 
 # Install Kalp on an existing cluster
 kalp cluster install --kubeconfig ~/.kube/config</code></pre>

@@ -4,7 +4,7 @@
 	const cliInstallSnippet = `curl -fsSL https://raw.githubusercontent.com/ude-p/kalp-cli/main/install.sh | sh`;
 
 	const clusterSnippet = `# Create a Kubernetes cluster on a VM
-kalp cluster create production --vm ubuntu@203.0.113.10
+kalp cluster create production --host ubuntu@203.0.113.10
 
 # Or install Kalp on an existing cluster
 kalp cluster install --kubeconfig ~/.kube/config`;
